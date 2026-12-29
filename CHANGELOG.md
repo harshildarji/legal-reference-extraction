@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Fixed nonbreaking spaces in law citations
+
+- The regex extractor now retries missed § and §§ citations containing U+00A0.
+  It preserves the original text, offsets, citation IDs and relations, including
+  when a custom extractor delegates to the regex engine. Recovered sections
+  sharing one span receive distinct IDs.
+  Recovery uses the bundled book codes and requires no extra dependencies.
+
+### Fixed XML export for citations with identical spans
+
+- The XML exporter preserves each reference and writes the shared text once.
+  It escapes surrounding text and gives repeated identifiers unique XML suffixes.
+
 ### Fixed — multi-reference span boundary
 
 - **A `§§` marker no longer runs on to a later book code.** The `multi` pattern

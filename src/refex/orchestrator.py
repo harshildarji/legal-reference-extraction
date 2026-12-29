@@ -17,7 +17,8 @@ from refex.citations import (
     ExtractionResult,
 )
 from refex.document import Document, make_document
-from refex.engines.regex import RegexCaseExtractor, RegexLawExtractor
+from refex.engines.regex import RegexCaseExtractor, RegexLawExtractor, _assign_recovered_ids
+from refex.extractors.law import _apply_mask_intervals, _track_recovery
 from refex.protocols import Extractor
 from refex.resolver import resolve_short_forms
 
@@ -62,16 +63,40 @@ class CitationExtractor:
         all_citations: list[Citation] = []
         all_relations: list[CitationRelation] = []
 
+        deferred: list[list[Citation]] = []
         for engine in self.engines:
-            citations, relations = engine.extract(text)
-            all_citations.extend(citations)
+            with _track_recovery() as recovered:
+                citations, relations = engine.extract(text)
             all_relations.extend(relations)
+            if not recovered:
+                all_citations.extend(citations)
+                continue
+            additions = []
+            for citation in citations:
+                if (citation.span, citation.id) in recovered:
+                    additions.append(citation)
+                else:
+                    all_citations.append(citation)
+            if additions:
+                deferred.append(additions)
 
         merged = _resolve_overlaps(all_citations)
 
         # Post-pass: resolve short-form citations and detect relations
         resolved, new_relations = resolve_short_forms(merged, text)
         all_relations.extend(new_relations)
+
+        # Recovered sections must never displace a match or redirect a short form or relation.
+        if deferred:
+            occupied = [(c.span.start, c.span.end) for c in all_citations]
+            used = {c.id for c in all_citations}
+            for additions in deferred:
+                unclaimed = _apply_mask_intervals(text, occupied)
+                accepted = [c for c in additions if unclaimed[c.span.start : c.span.end] == c.span.text]
+                _assign_recovered_ids(accepted, used)
+                occupied.extend((c.span.start, c.span.end) for c in accepted)
+                resolved.extend(accepted)
+            resolved.sort(key=lambda c: c.span.start)
 
         return ExtractionResult(citations=resolved, relations=all_relations)
 

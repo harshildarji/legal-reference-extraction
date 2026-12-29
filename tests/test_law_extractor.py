@@ -4,8 +4,97 @@ import signal
 import pytest
 
 from refex.extractors.law import DivideAndConquerLawRefExtractorMixin
-from refex.models import Ref, RefType
+from refex.models import Ref, RefMarker, RefType
 from tests.conftest import RESOURCE_DIR, assert_refs
+
+
+@pytest.mark.parametrize(
+    ("text", "book", "sections"),
+    [
+        ("§ 433\xa0BGB", "bgb", ["433"]),
+        ("§\xa0154\xa0Abs. 1 VwGO", "vwgo", ["154"]),
+        ("§ 7\xa0SGB\xa0II", "sgb ii", ["7"]),
+        ("§§\xa040, 47 Abs. 1 und 3, 52 Abs.\xa02 GKG", "gkg", ["40", "47", "52"]),
+        ("§§ 124 Abs.\xa01, 124a Abs. 1 Sätze 1 und 2 VwGO", "vwgo", ["124", "124a"]),
+        ("§§\xa097, 708 Nr.\xa011, 711 ZPO", "zpo", ["97", "708"]),
+    ],
+)
+def test_nbsp_keeps_original_span_and_explicit_sections(law_extractor, text, book, sections):
+    content = f"Nach {text} gilt dies."
+    original, markers = law_extractor.extract(content)
+    assert original == content
+    (marker,) = markers
+    assert (marker.start, marker.end, marker.text) == (5, 5 + len(text), text)
+    assert [(ref.book, ref.section) for ref in marker.references] == [(book, number) for number in sections]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "§ 433\xa0FantasieG",
+        "§ 1\xa0Ziff. 3 BGB",
+        "§§ 2,\xa03 Abs. 1 und 2 BGB",
+        "§ 3\xa0VwVfG\nNRW",
+        "§ 4\xa0GG",
+        "§ 433\xa0ff. BGB",
+        "§ 433\xa0f. BGB",
+        "§\xa0433, 434\xa0BGB",
+        "§§\xa080 Abs. 3 OWi, 344 Abs.\xa02 StPO",
+    ],
+)
+def test_nbsp_skips_unsupported_forms(law_extractor, text):
+    assert law_extractor.extract_law_ref_markers(text) == []
+
+
+def test_nbsp_respects_configured_books_and_extraction_modes(law_extractor):
+    text = "§ 433\xa0BGB"
+    law_extractor.law_book_codes = ["ZPO"]
+    assert law_extractor.extract_law_ref_markers(text) == []
+    law_extractor.law_book_codes = ["BGB"]
+    (marker,) = law_extractor.extract_law_ref_markers(text)
+    assert marker.references == [Ref.init_law("BGB", "433")]
+    assert law_extractor.extract_law_ref_markers(text, is_html=True) == []
+    law_extractor.use_precise_book_regex = False
+    assert law_extractor.extract_law_ref_markers(text) == []
+
+
+def test_nbsp_does_not_override_book_context(law_extractor):
+    law_extractor.law_book_context = "zpo"
+    (marker,) = law_extractor.extract_law_ref_markers("§ 3\xa0BGB")
+    assert marker.references == [Ref.init_law("ZPO", "3")]
+
+
+def test_nbsp_does_not_extend_an_existing_marker(law_extractor):
+    (marker,) = law_extractor.extract_law_ref_markers("§ 3 VwVfG\xa0NRW")
+    assert marker.text == "§ 3 VwVfG"
+
+
+def test_nbsp_keeps_case_markers_and_skips_overlapping_matches(extractor, monkeypatch):
+    text = "§ 433\xa0BGB und § 434\xa0BGB"
+    case = RefMarker(text=text[:9], start=0, end=9)
+    case.set_references([Ref(ref_type=RefType.CASE, file_number="1 A 2/03")])
+    monkeypatch.setattr(extractor, "extract_case_ref_markers", lambda content: [case])
+    _, markers = extractor.extract(text)
+    assert markers[0] is case
+    assert [m.text for m in markers[1:]] == ["§ 434\xa0BGB"]
+    extractor.do_law_refs = False
+    assert extractor.extract(text)[1] == [case]
+
+
+def test_delegating_marker_extractor_respects_case_spans(extractor, monkeypatch):
+    text = "§ 433\xa0BGB und § 434\xa0BGB"
+    case = RefMarker(text=text[2:9], start=2, end=9)
+    original = extractor.extract_law_ref_markers
+    monkeypatch.setattr(extractor, "extract_law_ref_markers", lambda content, is_html: original(content, is_html))
+    monkeypatch.setattr(extractor, "extract_case_ref_markers", lambda content: [case])
+    _, markers = extractor.extract(text)
+    assert markers[0] is case
+    assert [m.text for m in markers[1:]] == ["§ 434\xa0BGB"]
+
+
+def test_nbsp_respects_a_custom_law_extractor(extractor, monkeypatch):
+    monkeypatch.setattr(extractor, "extract_law_ref_markers", lambda content, is_html: [])
+    assert extractor.extract("§ 433\xa0BGB")[1] == []
 
 
 def test_extract(law_extractor):

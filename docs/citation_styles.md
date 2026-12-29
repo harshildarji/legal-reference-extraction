@@ -29,6 +29,20 @@ The following citation styles are supported and (should be) check with unit test
 
 ```
 
+The default regex engine retries missed § and §§ citations containing
+nonbreaking spaces (U+00A0). It requires a recognized book abbreviation
+and a complete match with ordinary spaces. The returned span keeps the
+original text and offsets. For example, in `§§ 40, 47 Abs. 1 und 3, 52 Abs. 2 GKG`
+with nonbreaking spaces, recovery returns sections 40, 47 and 52. After a
+qualifier, a later number must have its own `Abs.` or `Absatz` to count as a
+section. This can leave genuine sections out of the result.
+
+The extractor adds recovered citations after resolving existing citations and
+relations. It skips occupied spans and does not infer links or validate whether
+a section exists. Each recovered section gets a distinct, deterministic ID,
+even when several sections share one span. Existing IDs stay unchanged,
+including shared IDs on previously recognized groups.
+
 ## Case Law
 
 ```

@@ -126,7 +126,7 @@ def _split_law_multi_ref_spans(marker: RefMarker, refs: list[Ref]) -> list[Span]
             end = len(text)
         else:
             end = boundaries[fi + 1][0]
-            while end > start and text[end - 1] in " ,;":
+            while end > start and text[end - 1] in " \xa0,\x3b":
                 end -= 1
 
         span = Span(

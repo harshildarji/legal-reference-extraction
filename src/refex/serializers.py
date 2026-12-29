@@ -15,7 +15,9 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict
+from itertools import groupby
 from xml.sax.saxutils import escape as xml_escape
+from xml.sax.saxutils import quoteattr
 
 from refex.citations import (
     CaseCitation,
@@ -280,18 +282,40 @@ def to_akn_ref(
     elements.  Each ``<ref>`` has an ``eId`` attribute and, for law
     citations, an ``href`` attribute pointing to the law book + section.
 
+    Identical spans nest one ref per citation around a single copy of the
+    text. Repeated IDs receive unique suffixes only in the XML fragment.
+
     The output is a well-formed XML fragment (not a full AKN document).
     """
-    sorted_cits = sorted(result.citations, key=lambda c: c.span.start, reverse=True)
 
-    output = text
-    for cit in sorted_cits:
-        href = _build_akn_href(cit)
-        escaped_text = xml_escape(output[cit.span.start : cit.span.end])
-        ref_elem = f'<ref eId="{xml_escape(cit.id)}" href="{xml_escape(href)}">{escaped_text}</ref>'
-        output = output[: cit.span.start] + ref_elem + output[cit.span.end :]
+    def bounds(citation: Citation) -> tuple[int, int]:
+        return citation.span.start, citation.span.end
 
-    return output
+    citations = sorted(result.citations, key=bounds)
+    reserved = {c.id for c in citations}
+    counts: dict[str, int] = {}
+    output = []
+    cursor = 0
+    for (start, end), group in groupby(citations, key=bounds):
+        output.append(xml_escape(text[cursor:start]))
+        depth = 0
+        for citation in group:
+            depth += 1
+            # Leave IDs supplied by other citations available, even if they look like suffixes.
+            eid = citation.id
+            count = counts.get(eid, 0) + 1
+            if count > 1:
+                while f"{eid}_{count}" in reserved:
+                    count += 1
+                eid = f"{eid}_{count}"
+            counts[citation.id] = count
+            href = _build_akn_href(citation)
+            output.append(f"<ref eId={quoteattr(eid)} href={quoteattr(href)}>")
+        output.append(xml_escape(text[start:end]))
+        output.append("</ref>" * depth)
+        cursor = end
+    output.append(xml_escape(text[cursor:]))
+    return "".join(output)
 
 
 def _build_akn_href(cit: Citation) -> str:

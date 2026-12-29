@@ -74,6 +74,10 @@ to_web_annotation(result)               # W3C Web Annotation
 to_akn_ref(result, text)                # Akoma Ntoso XML
 ```
 
+When several sections share a span, the XML exporter nests their `<ref>`
+elements around a single copy of the text. Repeated IDs receive a suffix
+only in the XML output.
+
 ### Examples
 
 **Law references** — `§` and `§§` patterns with section numbers and law book codes:
@@ -89,6 +93,10 @@ for cit in result.citations:
 # bgb 3
 # bgb 10
 ```
+
+The default regex engine also retries missed section citations with
+nonbreaking spaces. See [citation styles](docs/citation_styles.md) for
+the limits on grouped sections and relation detection.
 
 **Cross-references** — `i.V.m.` (in conjunction with) linking sections across law books:
 

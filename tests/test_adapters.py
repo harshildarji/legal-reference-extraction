@@ -1,6 +1,7 @@
 """Tests for output format adapters (D3-D7)."""
 
 import json
+from xml.etree import ElementTree
 
 from refex.citations import (
     STRUCTURE_KEYS,
@@ -14,6 +15,7 @@ from refex.serializers import (
     to_akn_ref,
     to_gliner,
     to_hf_bio,
+    to_jsonl,
     to_spacy_doc,
     to_web_annotation,
 )
@@ -28,6 +30,17 @@ RESULT = ExtractionResult(
         CaseCitation(span=Span(20, 37, "BVerwG 10 C 23.12"), id="case1", court="BVerwG", file_number="10 C 23.12"),
     ]
 )
+
+
+def test_recovered_ids_agree_across_exports():
+    text = "§§\xa03,\xa05\xa0UWG und § 91 ZPO."
+    result = CitationExtractor().extract(text)
+    ids = [c.id for c in result.citations]
+    assert len(set(ids)) == 3
+    assert [c["id"] for c in json.loads(to_jsonl(result))["citations"]] == ids
+    assert [a["id"] for a in to_web_annotation(result)] == [f"urn:refex:{cid}" for cid in ids]
+    root = ElementTree.fromstring(f"<p>{to_akn_ref(result, text)}</p>")
+    assert [ref.get("eId") for ref in root.iter("ref")] == ids
 
 
 class TestSpacyDoc:
@@ -214,6 +227,39 @@ class TestAknRef:
     def test_empty(self):
         xml = to_akn_ref(ExtractionResult(), "Kein Verweis.")
         assert xml == "Kein Verweis."
+
+    def test_shared_sections_keep_each_link_and_one_copy_of_the_text(self):
+        for space in (" ", "\xa0"):
+            text = f"Nach §§ 2,{space}3 BGB und § 4 BGB."
+            result = CitationExtractor().extract(text)
+            ids = [c.id for c in result.citations]
+            xml = to_akn_ref(result, text)
+            root = ElementTree.fromstring(f"<p>{xml}</p>")
+            refs = list(root.iter("ref"))
+            assert "".join(root.itertext()) == text
+            assert [ref.get("href") for ref in refs] == [f"/akn/de/act/bgb/~{n}" for n in (2, 3, 4)]
+            assert len({ref.get("eId") for ref in refs}) == 3
+            assert refs[0].get("eId") == ids[0]
+            assert refs[-1].get("eId") == ids[-1]
+            assert [c.id for c in result.citations] == ids
+            assert to_akn_ref(result, text) == xml
+
+    def test_shared_sections_respect_existing_ids_and_escape_plain_text(self):
+        text = "A & §§ 2, 3, 4 BGB < B"
+        end = text.index(" <")
+        span = Span(4, end, text[4:end])
+        result = ExtractionResult(
+            citations=[
+                LawCitation(span=span, id=citation_id, book="bgb", number=str(n))
+                for n, citation_id in enumerate(("a", "a", "a_2"), start=2)
+            ]
+        )
+        root = ElementTree.fromstring(f"<p>{to_akn_ref(result, text)}</p>")
+        assert "".join(root.itertext()) == text
+        ids = [ref.get("eId") for ref in root.iter("ref")]
+        assert len(set(ids)) == 3
+        assert ids[0] == "a"
+        assert ids[2] == "a_2"
 
     def test_xml_escaping(self):
         result = ExtractionResult(

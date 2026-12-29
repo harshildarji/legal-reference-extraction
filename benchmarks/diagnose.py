@@ -48,12 +48,7 @@ def diagnose(data_dir=None, split="validation", limit=None, hf_repo=None):
         gold_cits = [c for c in gold_ann.citations if c.type in ("law", "case")]
 
         try:
-            content = extractor.remove_markers(doc.text)
-            markers = []
-            if extractor.do_law_refs:
-                markers.extend(extractor.extract_law_ref_markers(content, False))
-            if extractor.do_case_refs:
-                markers.extend(extractor.extract_case_ref_markers(content))
+            content, markers = extractor.extract(doc.text)
             pred_cits = refmarkers_to_citations(markers, content)
         except Exception:
             errors += 1

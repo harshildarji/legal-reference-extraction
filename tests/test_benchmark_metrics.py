@@ -31,6 +31,37 @@ def _cit(
     )
 
 
+def test_nbsp_between_sections_stays_outside_split_spans():
+    from benchmarks.run import _build_extract_fn
+
+    text = "Nach §§ 2,\xa03 BGB."
+    citations = _build_extract_fn("regex")(text)
+    assert [(c.number, c.span.text) for c in citations] == [("2", "§§ 2"), ("3", "3 BGB")]
+    assert all(text[c.span.start : c.span.end] == c.span.text for c in citations)
+
+
+def test_nbsp_benchmark_ensembles_protect_model_predictions(monkeypatch):
+    from benchmarks.run import _build_extract_fn
+
+    from refex.citations import CaseCitation
+    from refex.citations import Span as CitationSpan
+
+    text = "§ 433\xa0BGB und § 434 BGB"
+
+    class Model:
+        def extract(self, content):
+            return [
+                CaseCitation(span=CitationSpan(start, start + 9, content[start : start + 9]), id=str(start))
+                for start in (0, 14)
+            ], []
+
+    monkeypatch.setattr("refex.engines.crf.CRFExtractor", Model)
+    monkeypatch.setattr("refex.engines.transformer.TransformerExtractor", Model)
+    for engine in ("regex+crf", "regex+transformer"):
+        citations = _build_extract_fn(engine)(text)
+        assert [(c.type, c.span.text) for c in citations] == [("law", "§ 434 BGB"), ("case", "§ 433\xa0BGB")]
+
+
 def test_structure_all_correct():
     gold = [_cit("g1", "law", 0, 10, book="bgb", number="1", structure={"absatz": "1"})]
     pred = [_cit("p1", "law", 0, 10, book="bgb", number="1", structure={"absatz": "1"})]

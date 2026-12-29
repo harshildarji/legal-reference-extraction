@@ -6,6 +6,8 @@ Wraps the existing ``DivideAndConquerLawRefExtractorMixin`` and
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from refex.citations import (
     CaseCitation,
     Citation,
@@ -15,7 +17,7 @@ from refex.citations import (
     make_citation_id,
 )
 from refex.extractors.case import CaseRefExtractorMixin
-from refex.extractors.law import DivideAndConquerLawRefExtractorMixin
+from refex.extractors.law import DivideAndConquerLawRefExtractorMixin, _record_recovery, _track_recovery
 from refex.models import RefMarker, RefType
 
 
@@ -23,9 +25,34 @@ class RegexLawExtractor(DivideAndConquerLawRefExtractorMixin):
     """Law citation extractor emitting typed ``LawCitation`` objects."""
 
     def extract(self, text: str) -> tuple[list[Citation], list[CitationRelation]]:
-        markers = self.extract_law_ref_markers(text, is_html=False)
-        citations = _law_markers_to_citations(markers, unit_hint=self.get_unit_hint)
-        return citations, []
+        with _track_recovery() as recovered:
+            markers = self.extract_law_ref_markers(text, is_html=False)
+        if not recovered:
+            return _law_markers_to_citations(markers, unit_hint=self.get_unit_hint), []
+
+        primary = [m for m in markers if m.uuid not in recovered]
+        extra = [m for m in markers if m.uuid in recovered]
+        citations = _law_markers_to_citations(primary, unit_hint=self.get_unit_hint)
+        additions = _law_markers_to_citations(extra, unit_hint=self.get_unit_hint)
+        _assign_recovered_ids(additions, {c.id for c in citations})
+        _record_recovery((c.span, c.id) for c in additions)
+        return citations + additions, []
+
+
+def _assign_recovered_ids(additions: list[Citation], used: set[str]) -> None:
+    """Assign distinct IDs to recovered sections and reserve them for later engines."""
+    reserved = {c.id for c in additions}
+    slots: dict[Span, int] = {}
+    for index, citation in enumerate(additions):
+        if citation.id in used:
+            slot = slots.get(citation.span, 1)
+            candidate = make_citation_id(citation.span, f"regex:{slot}")
+            while candidate in used or candidate in reserved:
+                slot += 1
+                candidate = make_citation_id(citation.span, f"regex:{slot}")
+            slots[citation.span] = slot + 1
+            additions[index] = replace(citation, id=candidate)
+        used.add(additions[index].id)
 
 
 class RegexCaseExtractor(CaseRefExtractorMixin):

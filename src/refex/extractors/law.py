@@ -2,6 +2,9 @@ import importlib.resources
 import logging
 import os
 import re
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from refex.errors import RefExError
 from refex.models import Ref, RefMarker, RefType
@@ -34,6 +37,57 @@ _ROMAN_NUM_TOKEN = r"(?:VIII|VII|XIII|XIV|XII|XI|IX|VI|IV|III|II|XX|XV|XL|V|X|I)
 # Abs/Satz/Halbsatz/Nr and roman numerals (A,S,H,N,I,X,V), plus ``. , ;`` and
 # whitespace.
 _IVM_SAFE = r"(?:(?!i\.V\.m\.|iVm)[0-9a-zASHNIXV.,;\s])*"
+
+
+# Retry only explicit section lists followed by a single book code.
+_NBSP_SECTION = r"[1-9][0-9]*[a-z]?"
+_NBSP_QUALIFIER = (
+    rf"(?:Abs\.|Absatz|Absätze|Satz|Sätze|S\.|Nr\.|Nrn\.|Ziff\.|Ziffer|Alt\.|Halbsatz|Halbs\.) {_NBSP_SECTION}"
+    r"|Buchst\. [a-z]|[IVX]{1,5}"
+)
+_NBSP_CITATION = re.compile(
+    rf"(?<![\w§])(?P<sign>§§?) (?P<body>{_NBSP_SECTION}"
+    rf"(?:(?:, | und ){_NBSP_SECTION}| (?:{_NBSP_QUALIFIER}))*) "
+    r"(?P<book>[A-ZÄÖÜ][a-zA-ZäöüÄÖÜß]+(?: [A-ZÄÖÜ]+)?)"
+    r"(?=$|[\s.,\x3b:!?)\]])(?!\s+[A-ZÄÖÜ0-9]|\s*[-/][A-ZÄÖÜ])"
+)
+_NBSP_ITEM = re.compile(rf"(?:^|, | und )({_NBSP_SECTION})")
+
+
+# Track recovery per call without changing public return types. Marker UUIDs
+# and (span, citation ID) pairs survive copies made by delegating extractors.
+_recovery: ContextVar[set[object] | None] = ContextVar("recovery", default=None)
+
+
+@contextmanager
+def _track_recovery() -> Iterator[set[object]]:
+    """Isolate recovery across nested and concurrent extractor calls."""
+    matches: set[object] = set()
+    token = _recovery.set(matches)
+    try:
+        yield matches
+    finally:
+        _recovery.reset(token)
+
+
+def _record_recovery(keys: Iterable[object]) -> None:
+    active = _recovery.get()
+    if active is not None:
+        active.update(keys)
+
+
+def _explicit_sections(body: str) -> list[str]:
+    """After a qualifier, require a new Absatz to distinguish sections from subunits."""
+    sections = []
+    qualified = False
+    last = 0
+    for item in _NBSP_ITEM.finditer(body):
+        if item.start() != last:
+            qualified = True
+        last = item.end()
+        if not qualified or body.startswith((" Abs. ", " Absatz "), last):
+            sections.append(item[1])
+    return sections
 
 
 def _apply_mask_intervals(content: str, intervals: list[tuple[int, int]]) -> str:
@@ -237,6 +291,14 @@ class DivideAndConquerLawRefExtractorMixin:
         """
         section_sign = "§"
         sect_space = r"\s"
+        # Restrict recovery to abbreviated book codes for sections, excluding article-only books.
+        self._nbsp_codes = {
+            spelling
+            for code in self._law_book_codes
+            if sum(c.isupper() for c in code.partition(" ")[0]) >= 2 and self.get_unit_hint(code) != "article"
+            for spelling in (code, code.upper())
+        }
+
         bp = self._book_ref_regex
         wd = self._default_word_delimiter
         # End-of-string is a valid terminator: a citation that ends the
@@ -357,6 +419,49 @@ class DivideAndConquerLawRefExtractorMixin:
         :return: List of reference markers
         """
 
+        markers = self._extract_primary_markers(content, is_html)
+        if not is_html and "\xa0" in content and "§" in content:
+            recovered = self._nbsp_markers(content, [(m.start, m.end) for m in markers])
+            _record_recovery(m.uuid for m in recovered)
+            markers.extend(recovered)
+        return markers
+
+    def _nbsp_markers(self, text: str, occupied: list[tuple[int, int]]) -> list[RefMarker]:
+        """Retry unclaimed sections with ordinary spaces, keeping the original offsets."""
+        if self.law_book_context is not None or not self.use_precise_book_regex:
+            return []
+        unclaimed = _apply_mask_intervals(text, occupied)
+        if "\xa0" not in unclaimed:
+            return []
+
+        recovered = []
+        # Match against the intact context so a mask cannot create a new boundary.
+        for match in _NBSP_CITATION.finditer(text.replace("\xa0", " ")):
+            start, end = match.span()
+            original = text[start:end]
+            if "\xa0" not in original or original != unclaimed[start:end]:
+                continue
+            book = match["book"]
+            if book not in self._nbsp_codes:
+                continue
+            sections = _explicit_sections(match["body"])
+            if len(sections) > 1 and match["sign"] == "§":
+                continue
+
+            markers = self._extract_primary_markers(match[0])
+            if len(markers) != 1 or markers[0].text != match[0]:
+                continue
+            marker = markers[0]
+            refs = [ref for ref in marker.references if ref.book == book.lower() and ref.section in sections]
+            if [ref.section for ref in refs] != sections:
+                continue
+            marker.start, marker.end, marker.text = start, end, original
+            marker.set_references(refs)
+            recovered.append(marker)
+        return recovered
+
+    def _extract_primary_markers(self, content: str, is_html: bool = False) -> list[RefMarker]:
+        """Run the original passes without recursively retrying normalized spans."""
         if self.law_book_context is not None:
             return self.extract_law_ref_markers_with_context(content)
 

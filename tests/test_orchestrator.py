@@ -1,7 +1,10 @@
 """Tests for the CitationExtractor orchestrator and regex engines (Stream C)."""
 
-from refex.citations import CaseCitation, ExtractionResult, LawCitation, Span
+from copy import deepcopy
+
+from refex.citations import CaseCitation, CitationRelation, ExtractionResult, LawCitation, Span, make_citation_id
 from refex.compat import citations_to_ref_markers
+from refex.document import make_document, map_span_to_raw
 from refex.engines.regex import RegexCaseExtractor, RegexLawExtractor
 from refex.models import RefType
 from refex.orchestrator import CitationExtractor, _resolve_overlaps
@@ -50,6 +53,23 @@ class TestRegexLawExtractor:
         assert len(cits) >= 1
         law = next(c for c in cits if isinstance(c, LawCitation))
         assert "verwaltungsverfahrensgesetz" in (law.book or "")
+
+    def test_nbsp_preserves_an_existing_match(self):
+        text = "§\xa042 Abs. 1 VwGO und §\xa0433\xa0BGB"
+        citations, _ = RegexLawExtractor().extract(text)
+        assert [(c.book, c.number) for c in citations] == [("vwgo", "42"), ("bgb", "433")]
+
+    def test_only_recovered_sections_receive_distinct_ids(self):
+        text = "§§ 2, 4 BGB und §§\xa03,\xa03,\xa05\xa0UWG."
+        engine = RegexLawExtractor()
+        citations, _ = engine.extract(text)
+        assert [c.number for c in citations] == ["2", "4", "3", "3", "5"]
+        original = make_citation_id(citations[0].span, "regex")
+        assert [c.id for c in citations[:2]] == [original, original]
+        assert citations[2].id == make_citation_id(citations[2].span, "regex")
+        assert len({c.id for c in citations}) == 4
+        assert engine.extract(text)[0] == citations
+        assert CitationExtractor().extract(text).citations == citations
 
 
 class TestRegexCaseExtractor:
@@ -158,6 +178,127 @@ class TestCitationExtractor:
         sections = {c.number for c in law_cits}
         assert "3" in sections, sections
         assert "4" in sections, sections
+
+    def test_nbsp_preserves_existing_relation_and_order(self):
+        text = "§ 433 BGB (auch § 434\xa0BGB) i.V.m. § 437 BGB."
+        result = CitationExtractor().extract(text)
+        assert [c.number for c in result.citations] == ["433", "434", "437"]
+        first, recovered, last = result.citations
+        assert recovered.span.text == "§ 434\xa0BGB"
+        (relation,) = result.relations
+        assert (relation.relation, relation.source_id, relation.target_id) == ("ivm", first.id, last.id)
+
+    def test_delegating_engines_preserve_ids_and_relations(self):
+        class TypedDelegate(RegexLawExtractor):
+            def extract(self, text):
+                return super().extract(text)
+
+        class MarkerDelegate(RegexLawExtractor):
+            def extract_law_ref_markers(self, content, is_html=False):
+                return super().extract_law_ref_markers(content, is_html)
+
+        class CopiedMarkers(MarkerDelegate):
+            def extract_law_ref_markers(self, content, is_html=False):
+                return deepcopy(super().extract_law_ref_markers(content, is_html))
+
+        class CopiedCitations(TypedDelegate):
+            def extract(self, text):
+                return deepcopy(super().extract(text))
+
+        text = "§ 433 BGB (auch § 434\xa0BGB) i.V.m. § 437 BGB."
+        first_id = make_citation_id(Span(0, 9, "§ 433 BGB"), "regex")
+        last_id = make_citation_id(Span(34, 43, "§ 437 BGB"), "regex")
+        link = CitationRelation(first_id, last_id, "ivm", Span(27, 33, "i.V.m."))
+        for engine in (TypedDelegate(), MarkerDelegate(), CopiedMarkers(), CopiedCitations()):
+            result = CitationExtractor([engine]).extract(text)
+            assert [c.number for c in result.citations] == ["433", "434", "437"]
+            assert [result.citations[i].id for i in (0, 2)] == [first_id, last_id]
+            assert result.relations == [link]
+            group = CitationExtractor([engine]).extract("§§\xa03,\xa05\xa0UWG")
+            assert len({c.id for c in group.citations}) == 2
+
+    def test_delegating_engine_respects_filter_and_model_span(self):
+        text = "§ 433\xa0BGB und § 434\xa0BGB und § 435\xa0BGB"
+        model = LawCitation(span=Span(2, 9, text[2:9]), id="existing", source="model", confidence=0.9)
+
+        class Filter(RegexLawExtractor):
+            def extract(self, text):
+                citations, relations = super().extract(text)
+                return [c for c in citations if c.number != "434"], relations
+
+        class Model:
+            def extract(self, text):
+                return [model], []
+
+        result = CitationExtractor([Filter(), Model()]).extract(text)
+        assert result.citations[0] == model
+        assert [c.number for c in result.citations[1:]] == ["435"]
+
+    def test_recovered_id_cannot_claim_an_existing_engine_id(self):
+        text = "§ 433\xa0BGB, 1 A 2/03, § 434 BGB"
+        existing_id = make_citation_id(Span(0, 9, text[:9]), "regex")
+        case = CaseCitation(span=Span(11, 19, text[11:19]), id=existing_id)
+        law_id = make_citation_id(Span(21, 30, text[21:]), "regex")
+        link = CitationRelation(existing_id, law_id, "siehe")
+
+        class OtherEngine:
+            def extract(self, text):
+                return [case], [link]
+
+        result = CitationExtractor([RegexLawExtractor(), OtherEngine()]).extract(text)
+        recovered, existing, law = result.citations
+        assert existing == case
+        assert law.id == law_id
+        assert recovered.id not in {existing_id, law_id}
+        assert result.relations == [link]
+
+    def test_nbsp_respects_other_engines_and_repeated_occurrences(self):
+        text = "§ 433\xa0BGB und § 433\xa0BGB und § 433\xa0BGB"
+        case = CaseCitation(span=Span(0, 9, text[:9]), id="existing")
+
+        class OtherEngine:
+            def extract(self, text):
+                return [case], []
+
+        extractor = CitationExtractor(engines=[RegexLawExtractor(), OtherEngine(), RegexLawExtractor()])
+        result = extractor.extract(text)
+        assert result.citations[0] == case
+        assert [c.span.start for c in result.citations[1:]] == [14, 28]
+        assert len({c.id for c in result.citations}) == 3
+
+    def test_nbsp_respects_inherited_and_overridden_engines(self):
+        class Inherited(RegexLawExtractor):
+            pass
+
+        class Custom(RegexLawExtractor):
+            def extract(self, text):
+                return [case], []
+
+        text = "§ 433\xa0BGB"
+        case = CaseCitation(span=Span(0, len(text), text), id="custom")
+        result = CitationExtractor(engines=[Inherited(), Custom()]).extract(text)
+        assert result.citations == [case]
+
+    def test_nbsp_keeps_the_original_short_form_target(self):
+        text = "§ 433 BGB (auch § 154\xa0VwGO) und § 434"
+        short = LawCitation(span=Span(text.index("§ 434"), len(text), "§ 434"), id="short", number="434")
+
+        class ShortFormEngine:
+            def extract(self, text):
+                return [short], []
+
+        result = CitationExtractor(engines=[RegexLawExtractor(), ShortFormEngine()]).extract(text)
+        first, recovered, resolved = result.citations
+        assert recovered.book == "vwgo"
+        assert resolved.resolves_to == first.id
+        assert resolved.book == "bgb"
+
+    def test_nbsp_offsets_in_projected_text(self):
+        for fmt, raw in [("html", "<p>§\xa0433\xa0BGB</p>"), ("markdown", "**§\xa0433\xa0BGB**")]:
+            doc = make_document(raw, fmt=fmt)
+            (citation,) = CitationExtractor().extract(doc).citations
+            assert citation.span.text == doc.text[citation.span.start : citation.span.end] == "§\xa0433\xa0BGB"
+            assert map_span_to_raw(citation.span, doc).text == "§\xa0433\xa0BGB"
 
 
 class TestResolveOverlaps:

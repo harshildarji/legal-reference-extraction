@@ -65,12 +65,7 @@ def _build_extract_fn(engine: str):
         extractor = RefExtractor()
 
         def extract(text: str):
-            markers = []
-            content = extractor.remove_markers(text)
-            if extractor.do_law_refs:
-                markers.extend(extractor.extract_law_ref_markers(content, False))
-            if extractor.do_case_refs:
-                markers.extend(extractor.extract_case_ref_markers(content))
+            content, markers = extractor.extract(text)
             return refmarkers_to_citations(markers, content)
 
         return extract
@@ -95,14 +90,10 @@ def _build_extract_fn(engine: str):
 
         def extract(text: str):
             content = regex_ext.remove_markers(text)
-            markers = []
-            if regex_ext.do_law_refs:
-                markers.extend(regex_ext.extract_law_ref_markers(content, False))
-            if regex_ext.do_case_refs:
-                markers.extend(regex_ext.extract_case_ref_markers(content))
-            regex_cits = refmarkers_to_citations(markers, content)
-
             crf_cits_raw, _ = crf.extract(content)
+            occupied = [(c.span.start, c.span.end) for c in crf_cits_raw]
+            markers = regex_ext._extract_markers(content, occupied=occupied)
+            regex_cits = refmarkers_to_citations(markers, content)
             crf_cits = [_crf_citation_to_benchmark(c) for c in crf_cits_raw]
 
             # Merge: drop CRF citations that overlap with regex (regex = higher precision)
@@ -155,14 +146,10 @@ def _build_extract_fn(engine: str):
 
         def extract(text: str):
             content = regex_ext.remove_markers(text)
-            markers = []
-            if regex_ext.do_law_refs:
-                markers.extend(regex_ext.extract_law_ref_markers(content, False))
-            if regex_ext.do_case_refs:
-                markers.extend(regex_ext.extract_case_ref_markers(content))
-            regex_cits = refmarkers_to_citations(markers, content)
-
             tx_cits_raw, _ = tx.extract(content)
+            occupied = [(c.span.start, c.span.end) for c in tx_cits_raw]
+            markers = regex_ext._extract_markers(content, occupied=occupied)
+            regex_cits = refmarkers_to_citations(markers, content)
             tx_cits = [_crf_citation_to_benchmark(c) for c in tx_cits_raw]
 
             # Merge: drop transformer citations that overlap with regex
@@ -199,7 +186,8 @@ def run_benchmark(
         engine: Which engine to use. One of:
             - "regex" (default): legacy regex extractors with span optimizations
             - "crf": CRF-only
-            - "regex+crf": both, merged via orchestrator
+            - "regex+crf" or "regex+transformer": reserve model spans before
+              recovering citations with nonbreaking spaces
         profile: If True, wrap the extraction loop in a cProfile context
             and print the top-20 callers by cumulative time on stderr
             (and to ``profile_output`` when provided). Off by default.
