@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed numbers in article and section lists
+
+- The regex extractor no longer reads the start of a connector as a letter
+  suffix in recognized numeric lists. For example, `Art. 1 und 2 GG` now
+  yields `1` and `2`.
+- The extractor also fills gaps in recognized single-book section lists.
+  For example, `§§ 2, 3 oder 6 SGB VII` now includes `6` on the original span.
+
+### Fixed missing sections after a change of law book
+
+- The regex extractor now recovers both ZPO sections in
+  `§§ 66 Abs. 1 ArbGG, 519, 520 ZPO` while preserving existing spans,
+  citation IDs and relations.
+
 ### Fixed nonbreaking spaces in law citations
 
 - The regex extractor now retries missed § and §§ citations containing U+00A0.

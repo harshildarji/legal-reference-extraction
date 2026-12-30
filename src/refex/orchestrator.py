@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from itertools import groupby
 
 from refex.citations import (
     Citation,
@@ -64,6 +65,7 @@ class CitationExtractor:
         all_relations: list[CitationRelation] = []
 
         deferred: list[list[Citation]] = []
+        partial_lists = {}
         for engine in self.engines:
             with _track_recovery() as recovered:
                 citations, relations = engine.extract(text)
@@ -72,11 +74,22 @@ class CitationExtractor:
                 all_citations.extend(citations)
                 continue
             additions = []
-            for citation in citations:
-                if (citation.span, citation.id) in recovered:
-                    additions.append(citation)
-                else:
-                    all_citations.append(citation)
+            for span, group in groupby(citations, key=lambda c: c.span):
+                members = []
+                original = []
+                indices = []
+                for citation in group:
+                    if (span, citation.id) in recovered:
+                        additions.append(citation)
+                        continue
+                    if (span, citation.id, "section") in recovered:
+                        indices.append(len(members))
+                    else:
+                        original.append(citation)
+                    members.append(citation)
+                all_citations.extend(original)
+                if indices and original:
+                    partial_lists[span] = original, members, indices
             if additions:
                 deferred.append(additions)
 
@@ -86,10 +99,13 @@ class CitationExtractor:
         resolved, new_relations = resolve_short_forms(merged, text)
         all_relations.extend(new_relations)
 
+        if not deferred and not partial_lists:
+            return ExtractionResult(citations=resolved, relations=all_relations)
+
         # Recovered sections must never displace a match or redirect a short form or relation.
+        used = {c.id for c in all_citations}
         if deferred:
             occupied = [(c.span.start, c.span.end) for c in all_citations]
-            used = {c.id for c in all_citations}
             for additions in deferred:
                 unclaimed = _apply_mask_intervals(text, occupied)
                 accepted = [c for c in additions if unclaimed[c.span.start : c.span.end] == c.span.text]
@@ -97,6 +113,19 @@ class CitationExtractor:
                 occupied.extend((c.span.start, c.span.end) for c in accepted)
                 resolved.extend(accepted)
             resolved.sort(key=lambda c: c.span.start)
+
+        if partial_lists:
+            completed = []
+            for span, group in groupby(resolved, key=lambda c: c.span):
+                current = list(group)
+                if span in partial_lists:
+                    original, members, indices = partial_lists[span]
+                    # Complete the span only if the original list survived overlap resolution intact.
+                    if current == original:
+                        _assign_recovered_ids(members, used, indices)
+                        current = members
+                completed.extend(current)
+            resolved = completed
 
         return ExtractionResult(citations=resolved, relations=all_relations)
 

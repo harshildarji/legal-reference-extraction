@@ -17,7 +17,7 @@ from refex.citations import (
     make_citation_id,
 )
 from refex.extractors.case import CaseRefExtractorMixin
-from refex.extractors.law import DivideAndConquerLawRefExtractorMixin, _record_recovery, _track_recovery
+from refex.extractors.law import DivideAndConquerLawRefExtractorMixin, _record_recovery, _section_keys, _track_recovery
 from refex.models import RefMarker, RefType
 
 
@@ -34,16 +34,26 @@ class RegexLawExtractor(DivideAndConquerLawRefExtractorMixin):
         extra = [m for m in markers if m.uuid in recovered]
         citations = _law_markers_to_citations(primary, unit_hint=self.get_unit_hint)
         additions = _law_markers_to_citations(extra, unit_hint=self.get_unit_hint)
-        _assign_recovered_ids(additions, {c.id for c in citations})
+        used = {c.id for c in citations}
+        _assign_recovered_ids(additions, used)
         _record_recovery((c.span, c.id) for c in additions)
+
+        # Only the missing sections of a partial list need fresh IDs.
+        keys = (key for marker in primary for key in _section_keys(marker))
+        indices = [i for i, key in enumerate(keys) if key in recovered]
+        if indices:
+            _assign_recovered_ids(citations, used, indices)
+            _record_recovery((citations[i].span, citations[i].id, "section") for i in indices)
         return citations + additions, []
 
 
-def _assign_recovered_ids(additions: list[Citation], used: set[str]) -> None:
-    """Assign distinct IDs to recovered sections and reserve them for later engines."""
+def _assign_recovered_ids(additions: list[Citation], used: set[str], indices: list[int] | None = None) -> None:
+    """Assign IDs to all recovered sections or just the gaps in an existing list."""
     reserved = {c.id for c in additions}
     slots: dict[Span, int] = {}
-    for index, citation in enumerate(additions):
+    positions = range(len(additions)) if indices is None else indices
+    for index in positions:
+        citation = additions[index]
         if citation.id in used:
             slot = slots.get(citation.span, 1)
             candidate = make_citation_id(citation.span, f"regex:{slot}")

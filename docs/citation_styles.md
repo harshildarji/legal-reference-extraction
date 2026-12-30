@@ -18,7 +18,7 @@ The following citation styles are supported and (should be) check with unit test
 § 83 b AsylG
 § 167 VwGO iVm §§ 708 Nr. 11, 711 ZPO
 § 167 VwGO i.V.m. §§ 708 Nr. 11, 711 ZPO
-§§ 167 Abs. 2 VwGO, 708 Nr. 11, 711 ZPO
+§§ 66 Abs. 1 ArbGG, 519, 520 ZPO
 §§ 52 Abs. 1; 53 Abs. 2 Nr. 1; 63 Abs. 2 GKG
 § 6 Abs. 5 Satz 1 LBO
 §§ 80 a Abs. 3, 80 Abs. 5 VwGO
@@ -29,6 +29,13 @@ The following citation styles are supported and (should be) check with unit test
 
 ```
 
+In numeric lists, the regex engine checks the book's unit before correcting
+a number that includes the first letter of a connector. For example,
+`Artikel 12 bis 12b GG` yields `12` and `12b`. For §§ lists this correction
+requires a single book and no qualifiers or ranges. In such lists the
+engine also fills in skipped numbers in their original order. For example,
+`§§ 2, 3 oder 6 SGB VII` returns `2`, `3` and `6` on the same span.
+
 The default regex engine retries missed § and §§ citations containing
 nonbreaking spaces (U+00A0). It requires a recognized book abbreviation
 and a complete match with ordinary spaces. The returned span keeps the
@@ -37,9 +44,22 @@ with nonbreaking spaces, recovery returns sections 40, 47 and 52. After a
 qualifier, a later number must have its own `Abs.` or `Absatz` to count as a
 section. This can leave genuine sections out of the result.
 
+When the group after a §§ citation names a different book, the regex
+engine assigns its leading bare numbers to that book. In
+`§§ 66 Abs. 1 ArbGG, 519, 520 ZPO` it returns separate spans for `519`
+and `520 ZPO`. Both have `book="zpo"`. Use the structured reference
+to identify the book when the span contains only a number.
+
+The engine stops assigning bare numbers at the first qualifier. In
+`§§ 66 Abs. 1 ArbGG, 519, 520 Abs. 1 und 3 ZPO` it recovers only `519`
+from the second group. In
+`§§ 167 Abs. 2 VwGO, 708 Nr. 11, 711 ZPO` it skips the second group.
+It can still recover a final section with its own `Abs.` or `Absatz`.
+
 The extractor adds recovered citations after resolving existing citations and
-relations. It skips occupied spans and does not infer links or validate whether
-a section exists. Each recovered section gets a distinct, deterministic ID,
+relations. It skips occupied spans except when completing an existing
+list. It does not infer links or validate whether a section exists.
+Each recovered section gets a distinct, deterministic ID,
 even when several sections share one span. Existing IDs stay unchanged,
 including shared IDs on previously recognized groups.
 

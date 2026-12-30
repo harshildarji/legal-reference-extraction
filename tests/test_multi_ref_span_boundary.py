@@ -16,11 +16,15 @@ matches these as a prefix, which is how a data-cleanup pass came to mis-scope
 itself by several hundred documents.
 """
 
+from xml.etree import ElementTree
+
 import pytest
 
+from refex.citations import CitationRelation, LawCitation, Span, make_citation_id
 from refex.document import make_document
 from refex.engines.regex import RegexLawExtractor
 from refex.orchestrator import CitationExtractor
+from refex.serializers import to_akn_ref
 
 
 def _spans(text: str) -> set[str]:
@@ -59,6 +63,149 @@ class TestSpanStopsAtItsOwnBook:
         """No marker may carry a run of prose words."""
         for span in _spans(text):
             assert len(span) <= 40, f"span looks like prose: {span!r}"
+
+
+class TestBookContinuation:
+    @pytest.mark.parametrize(
+        "head, separator, last, book, number",
+        [
+            ("§§ 7 Abs. 1 StVG", ", 18 Abs. 1, ", "823 Abs. 1 BGB", "bgb", "823"),
+            ("§§ 66\xa0Abs. 1 ArbGG", ", ", "520\xa0Abs. 2 ZPO", "zpo", "520"),
+        ],
+    )
+    def test_recover_final_section_with_explicit_book(self, law_extractor, head, separator, last, book, number):
+        text = head + separator + last
+        first, recovered = law_extractor.extract(text)[1]
+        assert first.text == head
+        assert (recovered.start, recovered.end, recovered.text) == (len(head + separator), len(text), last)
+        assert [(ref.book, ref.section) for ref in recovered.references] == [(book, number)]
+
+    @pytest.mark.parametrize(
+        "tail",
+        [", 517, 519, 520", ", 517, 519 und 520", "\x3b 517\x3b 519\x3b 520", ", 517,\xa0519, 520"],
+    )
+    def test_leading_numbers_use_the_following_book(self, law_extractor, tail):
+        text = f"§§ 66 Abs. 1 ArbGG{tail} ZPO"
+        markers = sorted(law_extractor.extract(text)[1], key=lambda m: m.start)
+        assert [(m.text, [(r.book, r.section) for r in m.references]) for m in markers] == [
+            ("§§ 66 Abs. 1 ArbGG", [("arbgg", "66")]),
+            ("517", [("zpo", "517")]),
+            ("519", [("zpo", "519")]),
+            ("520 ZPO", [("zpo", "520")]),
+        ]
+        assert all(text[m.start : m.end] == m.text for m in markers)
+
+    @pytest.mark.parametrize("tail", ["520 Abs. 1 und 3 ZPO", "520\xa0Nr. 1, 2 ZPO"])
+    def test_stop_at_first_qualifier(self, tail):
+        result = CitationExtractor().extract(f"§§ 66 Abs. 1 ArbGG, 519, {tail}")
+        assert [(c.span.text, c.book, c.number) for c in result.citations] == [
+            ("§§ 66 Abs. 1 ArbGG", "arbgg", "66"),
+            ("519", "zpo", "519"),
+        ]
+
+    @pytest.mark.parametrize(
+        "tail",
+        ["147 Abs. 1 und 4 StPO", "708 Nr. 11, 711 ZPO", "3 Ziff. 1 ZPO", "5 FantasieG", "3 VwVfG\nNRW"],
+    )
+    def test_skip_ambiguous_or_unrecognized_continuations(self, tail):
+        assert _spans(f"§§ 46 Abs. 1 OWiG, {tail}") == {"§§ 46 Abs. 1 OWiG"}
+
+    def test_preserve_existing_ids_and_relation(self):
+        text = "§§ 66 Abs. 1 ArbGG, 519, 520 ZPO i.V.m. § 64 ArbGG"
+        result = CitationExtractor().extract(text)
+        first, bare, added, last = result.citations
+        assert first.id == make_citation_id(Span(0, 18, "§§ 66 Abs. 1 ArbGG"), "regex")
+        assert last.id == make_citation_id(Span(40, 50, "§ 64 ArbGG"), "regex")
+        assert bare.span == Span(20, 23, "519")
+        assert bare.id == make_citation_id(bare.span, "regex")
+        assert added.span.text == "520 ZPO"
+        assert added.id == make_citation_id(Span(25, 32, "520 ZPO"), "regex")
+        assert len({c.id for c in result.citations}) == 4
+        assert result.relations == [CitationRelation(first.id, last.id, "ivm", Span(33, 39, "i.V.m."))]
+
+
+@pytest.mark.parametrize(
+    "text, numbers",
+    [
+        ("Art. 1 und 2 GG", ["1", "2"]),
+        ("Artikel 12 bis 12b GG", ["12", "12b"]),
+        ("Art. 12a und 12 b GG", ["12a", "12b"]),
+        ("§§ 2, 3 oder 6 SGB VII", ["2", "3", "6"]),
+        ("§§ 1 sowie 2, 3 bzw. 4 BGB", ["1", "2", "3", "4"]),
+        ("§§ 86, 86a oder 86b SGB VIII", ["86", "86a", "86b"]),
+        ("§§  134, 138 BGB", ["134", "138"]),
+        ("§§ 91und 709 ZPO", ["91", "709"]),
+        ("§§ 850 f, 850 g und 851 ZPO", ["850f", "850g", "851"]),
+        ("§§ 2 bis 4 BGB", ["2", "3", "4"]),
+    ],
+)
+def test_list_connectors_do_not_supply_suffixes(law_extractor, text, numbers):
+    (marker,) = law_extractor.extract(text)[1]
+    assert marker.text == text
+    assert [ref.section for ref in marker.references] == numbers
+    citations = CitationExtractor().extract(text).citations
+    assert [c.number for c in citations] == numbers
+    assert all(c.span == Span(0, len(text), text) for c in citations)
+
+
+def test_inserted_section_keeps_existing_xml_targets():
+    text = "§§ 823 bzw. 831, 847 BGB"
+    result = CitationExtractor().extract(text)
+    first, added, last = result.citations
+    original = make_citation_id(Span(0, len(text), text), "regex")
+    assert first.id == last.id == original
+    assert added.id != original
+    root = ElementTree.fromstring(f"<p>{to_akn_ref(result, text)}</p>")
+    assert [(r.get("eId"), r.get("href")) for r in root.iter("ref")] == [
+        (original, "/akn/de/act/bgb/~823"),
+        (added.id, "/akn/de/act/bgb/~831"),
+        (f"{original}_2", "/akn/de/act/bgb/~847"),
+    ]
+
+
+def test_repeated_section_keeps_original_relation():
+    text = "§§ 2, 3 oder 3 SGB VII i.V.m. § 4 BGB"
+    result = CitationExtractor().extract(text)
+    assert [c.number for c in result.citations] == ["2", "3", "3", "4"]
+    first, second, added, last = result.citations
+    assert first.id == second.id == make_citation_id(first.span, "regex")
+    assert added.id not in {first.id, last.id}
+    assert RegexLawExtractor().extract(text)[0] == result.citations
+    start = text.index("i.V.m.")
+    assert result.relations == [CitationRelation(first.id, last.id, "ivm", Span(start, start + 6, "i.V.m."))]
+
+
+def test_filtering_list_members_keeps_surviving_ids():
+    class Filtered(RegexLawExtractor):
+        def extract_law_ref_markers(self, content, is_html=False):
+            markers = super().extract_law_ref_markers(content, is_html)
+            for marker in markers:
+                marker.set_references([r for r in marker.references if r.section != "2"])
+            return markers
+
+    text = "§§ 2, 3 oder 6, 9 SGB VII"
+    citations = CitationExtractor([Filtered()]).extract(text).citations
+    assert [c.number for c in citations] == ["3", "6", "9"]
+    first, added, last = citations
+    assert first.id == last.id == make_citation_id(first.span, "regex")
+    assert added.id != first.id
+
+
+def test_other_matches_do_not_turn_a_recovered_span_into_a_partial_list():
+    text = "§§ 3,\xa05 UWG"
+    model = LawCitation(span=Span(0, len(text), text), id="existing", source="model", book="uwg", number="5")
+
+    class Combined(RegexLawExtractor):
+        def extract(self, text):
+            citations, relations = super().extract(text)
+            return [*citations, model], relations
+
+    assert CitationExtractor([Combined()]).extract(text).citations == [model]
+
+
+def test_list_does_not_promote_subunits():
+    text = "§§ 1, 3 Abs. 1 oder 2 BGB"
+    assert [c.number for c in CitationExtractor().extract(text).citations] == ["1", "3"]
 
 
 class TestOrdinaryMultiRefsUnchanged:
