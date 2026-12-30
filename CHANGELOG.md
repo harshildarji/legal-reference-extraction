@@ -15,6 +15,8 @@
 - The regex extractor now recovers both ZPO sections in
   `§§ 66 Abs. 1 ArbGG, 519, 520 ZPO` while preserving existing spans,
   citation IDs and relations.
+- It also recovers the first qualified section of the next book when
+  nonbreaking spaces interrupt a list and the ordinary-space parse confirms it.
 
 ### Fixed nonbreaking spaces in law citations
 

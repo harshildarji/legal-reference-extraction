@@ -56,6 +56,12 @@ from the second group. In
 `§§ 167 Abs. 2 VwGO, 708 Nr. 11, 711 ZPO` it skips the second group.
 It can still recover a final section with its own `Abs.` or `Absatz`.
 
+In `§§ 167 VwGO, 708 Nr. 11, 711 ZPO` with a nonbreaking space after
+`Nr.`, the engine recovers `708 Nr. 11` under ZPO and leaves `711`
+unassigned. Recovery requires the first qualified section to parse on
+its own and the full citation with ordinary spaces to agree through
+that section. A following `und` can join subunits, so it blocks this retry.
+
 The extractor adds recovered citations after resolving existing citations and
 relations. It skips occupied spans except when completing an existing
 list. It does not infer links or validate whether a section exists.

@@ -110,6 +110,32 @@ class TestBookContinuation:
     def test_skip_ambiguous_or_unrecognized_continuations(self, tail):
         assert _spans(f"§§ 46 Abs. 1 OWiG, {tail}") == {"§§ 46 Abs. 1 OWiG"}
 
+    def test_nbsp_recovers_qualified_section_without_redirecting_relation(self):
+        text = "§§\xa0167 VwGO, 708 Nr.\xa011, 711 ZPO i.V.m. § 64 ArbGG"
+        result = CitationExtractor().extract(text)
+        first, added, last = result.citations
+        assert first.id == make_citation_id(Span(1, 11, "§\xa0167 VwGO"), "regex")
+        assert last.id == make_citation_id(Span(40, 50, "§ 64 ArbGG"), "regex")
+        assert added.span == Span(13, 23, "708 Nr.\xa011")
+        assert (added.book, added.number) == ("zpo", "708")
+        assert added.id == make_citation_id(added.span, "regex")
+        assert result.relations == [CitationRelation(first.id, last.id, "ivm", Span(33, 39, "i.V.m."))]
+
+    def test_nbsp_keeps_leading_and_final_sections(self, law_extractor):
+        text = "§§ 3 ZPO, 45, 47 Abs.\xa01, 48 Abs. 1 GKG"
+        markers = sorted(law_extractor.extract(text)[1], key=lambda m: m.start)
+        assert [(m.text, r.book, r.section) for m in markers for r in m.references] == [
+            ("§ 3 ZPO", "zpo", "3"),
+            ("45", "gkg", "45"),
+            ("47 Abs.\xa01", "gkg", "47"),
+            ("48 Abs. 1 GKG", "gkg", "48"),
+        ]
+        assert all(text[m.start : m.end] == m.text for m in markers)
+
+    @pytest.mark.parametrize("tail", ["708 Nr.\xa01 und 2 ZPO", "708 Ziff.\xa01, 711 ZPO"])
+    def test_nbsp_skips_joined_subunits_and_unsupported_qualifiers(self, tail):
+        assert _spans(f"§§ 167 VwGO, {tail}") == {"§ 167 VwGO"}
+
     def test_preserve_existing_ids_and_relation(self):
         text = "§§ 66 Abs. 1 ArbGG, 519, 520 ZPO i.V.m. § 64 ArbGG"
         result = CitationExtractor().extract(text)

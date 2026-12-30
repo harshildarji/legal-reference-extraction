@@ -476,13 +476,29 @@ class DivideAndConquerLawRefExtractorMixin:
             markers.extend(continuations)
         return markers
 
+    def _parse_continuation_section(self, item: str, book: str) -> RefMarker | None:
+        """Accept an item only if it parses as one complete section of the following book."""
+        probe = f"§ {item} {book}"
+        parsed = self._extract_primary_markers(probe)
+        if len(parsed) != 1 or parsed[0].text != probe:
+            return None
+        if parsed[0].references != [Ref.init_law(book, item.split()[0])]:
+            return None
+        return parsed[0]
+
+    def _matches_section_prefix(self, group: str, expected: list[Ref]) -> bool:
+        """Require one complete ordinary-space match with the same books and sections through the candidate."""
+        parsed = self._extract_primary_markers(group)
+        return len(parsed) == 1 and parsed[0].text == group and parsed[0].references[: len(expected)] == expected
+
     def _book_continuations(self, text: str, markers: list[RefMarker]) -> list[RefMarker]:
-        """Recover leading bare sections and the explicit final section of the next book."""
+        """Recover sections of the following book without promoting subunits to sections."""
         if self.law_book_context is not None or not self.use_precise_book_regex:
             return []
         normalized = text.replace("\xa0", " ")
         recovered = []
         bare = []
+        qualified_sections = []
         unclaimed = None
         for first in markers:
             tail = _BOOK_CONTINUATION.match(normalized, first.end)
@@ -505,35 +521,36 @@ class DivideAndConquerLawRefExtractorMixin:
                 unclaimed = _apply_mask_intervals(text, [(m.start, m.end) for m in markers])
             left, right = tail.start("body"), tail.end()
             free = text[left:right] == unclaimed[left:right]
+            prefix = first.references.copy()
             qualified = False
             for separator in re.finditer(_SECTION_SEPARATOR, tail["body"]):
                 end = tail.start("body") + separator.start()
                 number = normalized[left:end]
                 # After the first qualifier a bare number may refer to another subunit.
-                qualified = qualified or " " in number
+                if not qualified and " " in number:
+                    qualified = True
+                    if free and separator[0] != " und " and "\xa0" in text[start:right]:
+                        marker = self._parse_continuation_section(number, book)
+                        if marker and self._matches_section_prefix(normalized[start:right], prefix + marker.references):
+                            marker.start, marker.end, marker.text = left, end, text[left:end]
+                            qualified_sections.append(marker)
                 if free and not qualified:
                     marker = RefMarker(text=number, start=left, end=end)
                     marker.set_uuid()
                     marker.set_references([Ref.init_law(book, number)])
+                    prefix.extend(marker.references)
                     bare.append(marker)
                 left = tail.start("body") + separator.end()
 
             last = normalized[left : tail.end("body")]
             if qualified and not re.match(rf"{_NBSP_SECTION} (?:Abs\.|Absatz) ", last):
                 continue
-            probe = f"§ {last} {book}"
-            parsed = self._extract_primary_markers(probe)
-            if len(parsed) != 1 or parsed[0].text != probe:
-                continue
-            marker = parsed[0]
-            if marker.references != [Ref.init_law(book, last.split()[0])]:
-                continue
-
-            if text[left:right] != unclaimed[left:right]:
+            marker = self._parse_continuation_section(last, book)
+            if marker is None or text[left:right] != unclaimed[left:right]:
                 continue
             marker.start, marker.end, marker.text = left, right, text[left:right]
             recovered.append(marker)
-        return recovered + bare
+        return recovered + bare + qualified_sections
 
     def _nbsp_markers(self, text: str, occupied: list[tuple[int, int]]) -> list[RefMarker]:
         """Retry unclaimed sections with ordinary spaces, keeping the original offsets."""
