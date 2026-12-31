@@ -17,6 +17,10 @@
   citation IDs and relations.
 - It also recovers the first qualified section of the next book when
   nonbreaking spaces interrupt a list and the ordinary-space parse confirms it.
+- When the final section and the full group parse, the extractor also
+  assigns independently qualified sections to the following book.
+  For example, `§§ 123 Abs. 3 VwGO, 920 Abs. 2, 294 Abs. 1 ZPO` now
+  includes `920 Abs. 2` under ZPO.
 
 ### Fixed nonbreaking spaces in law citations
 

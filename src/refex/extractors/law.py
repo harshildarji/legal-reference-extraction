@@ -475,18 +475,18 @@ class DivideAndConquerLawRefExtractorMixin:
 
         markers = self._extract_primary_markers(content, is_html)
         # Keep existing marker positions stable for adapters that assign IDs in list order.
-        titles: list[RefMarker] = []
+        deferred: list[RefMarker] = []
         if not is_html and "\xa0" in content and "§" in content:
-            recovered = self._nbsp_markers(content, [(m.start, m.end) for m in markers], titles)
+            recovered = self._nbsp_markers(content, [(m.start, m.end) for m in markers], deferred)
             _record_recovery(m.uuid for m in recovered)
             markers.extend(recovered)
         if not is_html and markers and "§§" in content:
-            continuations = self._book_continuations(content, markers, titles)
+            continuations = self._book_continuations(content, markers, deferred)
             _record_recovery(m.uuid for m in continuations)
             markers.extend(continuations)
-        if titles:
-            _record_recovery(m.uuid for m in titles)
-            markers.extend(titles)
+        if deferred:
+            _record_recovery(m.uuid for m in deferred)
+            markers.extend(deferred)
         return markers
 
     def _parse_continuation_section(self, item: str, book: str) -> RefMarker | None:
@@ -503,6 +503,17 @@ class DivideAndConquerLawRefExtractorMixin:
         """Require one complete ordinary-space match with the same books and sections through the candidate."""
         parsed = self._extract_primary_markers(group)
         return len(parsed) == 1 and parsed[0].text == group and parsed[0].references[: len(expected)] == expected
+
+    def _matches_continuation_list(self, tail: re.Match) -> bool:
+        """Require a complete parse of the following book's list, excluding possible subunits."""
+        body = tail["body"]
+        numbers = [item.split()[0] for item in re.split(_SECTION_SEPARATOR, body)]
+        if _explicit_sections(body) != numbers:
+            return False
+        group = f"§§ {body} {tail['book']}"
+        parsed = self._extract_primary_markers(group)
+        expected = [Ref.init_law(tail["book"], number) for number in numbers]
+        return len(parsed) == 1 and parsed[0].text == group and parsed[0].references == expected
 
     def _is_nbsp_title(self, match: re.Match) -> bool:
         """Require a registered title ending at punctuation, end of text or a plausible abbreviation."""
@@ -524,14 +535,15 @@ class DivideAndConquerLawRefExtractorMixin:
         letters = iter(book.casefold())
         return next(letters) == code[0] and all(c in letters for c in code[1:])
 
-    def _book_continuations(self, text: str, markers: list[RefMarker], titles: list[RefMarker]) -> list[RefMarker]:
-        """Recover sections of the following book, deferring full titles and skipping ambiguous subunits."""
+    def _book_continuations(self, text: str, markers: list[RefMarker], deferred: list[RefMarker]) -> list[RefMarker]:
+        """Recover sections of the following book, deferring titles and newly confirmed list members."""
         if self.law_book_context is not None or not self.use_precise_book_regex:
             return []
         normalized = text.replace("\xa0", " ")
         recovered = []
         bare = []
         qualified_sections = []
+        additional = []
         unclaimed = None
         for first in markers:
             tail = _BOOK_CONTINUATION.match(normalized, first.end)
@@ -559,23 +571,27 @@ class DivideAndConquerLawRefExtractorMixin:
             free = text[left:right] == unclaimed[left:right]
             prefix = first.references.copy()
             qualified = False
+            pending = []
             for separator in re.finditer(_SECTION_SEPARATOR, tail["body"]):
                 end = tail.start("body") + separator.start()
                 number = normalized[left:end]
                 # After the first qualifier a bare number may refer to another subunit.
-                if not qualified and " " in number:
-                    qualified = True
-                    if free and separator[0] != " und " and "\xa0" in text[start:right]:
+                if " " in number:
+                    marker = None
+                    if not qualified and free and separator[0] != " und " and "\xa0" in text[start:right]:
                         marker = self._parse_continuation_section(number, book)
-                        if marker and self._matches_section_prefix(normalized[start:right], prefix + marker.references):
-                            marker.start, marker.end, marker.text = left, end, text[left:end]
-                            (titles if is_title else qualified_sections).append(marker)
-                if free and not qualified:
+                    if marker and self._matches_section_prefix(normalized[start:right], prefix + marker.references):
+                        marker.start, marker.end, marker.text = left, end, text[left:end]
+                        (deferred if is_title else qualified_sections).append(marker)
+                    else:
+                        pending.append((left, end))
+                    qualified = True
+                elif free and not qualified:
                     marker = RefMarker(text=number, start=left, end=end)
                     marker.set_uuid()
                     marker.set_references([Ref.init_law(book, number)])
                     prefix.extend(marker.references)
-                    (titles if is_title else bare).append(marker)
+                    (deferred if is_title else bare).append(marker)
                 left = tail.start("body") + separator.end()
 
             last = normalized[left : tail.end("body")]
@@ -585,7 +601,18 @@ class DivideAndConquerLawRefExtractorMixin:
             if marker is None or text[left:right] != unclaimed[left:right]:
                 continue
             marker.start, marker.end, marker.text = left, right, text[left:right]
-            (titles if is_title else recovered).append(marker)
+            (deferred if is_title else recovered).append(marker)
+
+            if not free or not pending or not self._matches_continuation_list(tail):
+                continue
+            for start, end in pending:
+                marker = self._parse_continuation_section(normalized[start:end], book)
+                if marker:
+                    marker.start, marker.end, marker.text = start, end, text[start:end]
+                    additional.append(marker)
+
+        # Append new recoveries after full titles to preserve position-based IDs.
+        deferred.extend(additional)
         return recovered + bare + qualified_sections
 
     def _nbsp_markers(self, text: str, occupied: list[tuple[int, int]], titles: list[RefMarker]) -> list[RefMarker]:

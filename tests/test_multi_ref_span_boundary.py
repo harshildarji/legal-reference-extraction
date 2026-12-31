@@ -67,18 +67,42 @@ class TestSpanStopsAtItsOwnBook:
 
 class TestBookContinuation:
     @pytest.mark.parametrize(
-        "head, separator, last, book, number",
+        "head, separator, last, book, number, middle",
         [
-            ("§§ 7 Abs. 1 StVG", ", 18 Abs. 1, ", "823 Abs. 1 BGB", "bgb", "823"),
-            ("§§ 66\xa0Abs. 1 ArbGG", ", ", "520\xa0Abs. 2 ZPO", "zpo", "520"),
+            ("§§ 7 Abs. 1 StVG", ", 18 Abs. 1, ", "823 Abs. 1 BGB", "bgb", "823", [("18 Abs. 1", "bgb", "18")]),
+            ("§§ 66\xa0Abs. 1 ArbGG", ", ", "520\xa0Abs. 2 ZPO", "zpo", "520", []),
         ],
     )
-    def test_recover_final_section_with_explicit_book(self, law_extractor, head, separator, last, book, number):
+    def test_recover_final_section_with_explicit_book(self, law_extractor, head, separator, last, book, number, middle):
         text = head + separator + last
-        first, recovered = law_extractor.extract(text)[1]
+        first, recovered, *added = law_extractor.extract(text)[1]
         assert first.text == head
         assert (recovered.start, recovered.end, recovered.text) == (len(head + separator), len(text), last)
         assert [(ref.book, ref.section) for ref in recovered.references] == [(book, number)]
+        assert len(added) == len(middle)
+        assert [(m.text, r.book, r.section) for m in added for r in m.references] == middle
+        assert all(text[m.start : m.end] == m.text for m in added)
+
+    def test_qualified_sections_preserve_ids_and_relation(self):
+        text = "§§ 123 Abs. 3 VwGO, 920 Abs.\xa02, 294 Abs. 1 und 311 Abs. 2 ZPO i.V.m. § 4 BGB"
+        result = CitationExtractor().extract(text)
+        first, left, right, last, linked = result.citations
+        assert [(c.span, c.book, c.number) for c in (left, right)] == [
+            (Span(20, 30, "920 Abs.\xa02"), "zpo", "920"),
+            (Span(32, 42, "294 Abs. 1"), "zpo", "294"),
+        ]
+        assert first.id == make_citation_id(Span(0, 18, "§§ 123 Abs. 3 VwGO"), "regex")
+        assert last.id == make_citation_id(Span(47, 61, "311 Abs. 2 ZPO"), "regex")
+        assert linked.id == make_citation_id(Span(69, 76, "§ 4 BGB"), "regex")
+        assert result.relations == [CitationRelation(first.id, linked.id, "ivm", Span(62, 68, "i.V.m."))]
+
+    @pytest.mark.parametrize("subunit", ["2", "2 Satz 1", "2 Nr. 1"])
+    def test_final_absatz_does_not_turn_subunits_into_sections(self, subunit):
+        text = f"§§ 66 Abs. 1 ArbGG, 520 Abs. 1, {subunit}, 3 Abs. 2 ZPO"
+        assert _spans(text) == {"§§ 66 Abs. 1 ArbGG", "3 Abs. 2 ZPO"}
+
+    def test_qualified_section_requires_a_recognized_final_section(self):
+        assert _spans("§§ 66 Abs. 1 ArbGG, 520 Abs. 1, 521 Abs. 1 Ziff. 2 ZPO") == {"§§ 66 Abs. 1 ArbGG"}
 
     @pytest.mark.parametrize(
         "tail",
