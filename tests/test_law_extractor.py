@@ -28,9 +28,21 @@ def test_nbsp_keeps_original_span_and_explicit_sections(law_extractor, text, boo
     assert [(ref.book, ref.section) for ref in marker.references] == [(book, number) for number in sections]
 
 
+@pytest.mark.parametrize("suffix", ["", ".", " (SGG)", " [SGG]", " - SGG -", "\xa0\u2013\xa0SGG\xa0\u2013"])
+def test_nbsp_recovers_registered_title_without_its_label(law_extractor, suffix):
+    text = "§§\xa0143,\xa0144 Abs. 1 Sozialgerichtsgesetz"
+    (marker,) = law_extractor.extract_law_ref_markers(text + suffix)
+    assert (marker.start, marker.end, marker.text) == (0, len(text), text)
+    assert marker.references == [Ref.init_law("Sozialgerichtsgesetz", n) for n in ("143", "144")]
+
+
 @pytest.mark.parametrize(
     "text",
     [
+        "§ 1\xa0Fantasiegesetz.",
+        "§ 8\xa0Kommunalabgabengesetz für das Land Nordrhein-Westfalen",
+        "§ 1\xa0Sozialgerichtsgesetz (StPO)",
+        "§ 1\xa0Grundgesetz (GG)",
         "§ 433\xa0FantasieG",
         "§ 1\xa0Ziff. 3 BGB",
         "§§ 2,\xa03 Abs. 1 und 2 BGB",

@@ -37,12 +37,18 @@ engine also fills in skipped numbers in their original order. For example,
 `§§ 2, 3 oder 6 SGB VII` returns `2`, `3` and `6` on the same span.
 
 The default regex engine retries missed § and §§ citations containing
-nonbreaking spaces (U+00A0). It requires a recognized book abbreviation
-and a complete match with ordinary spaces. The returned span keeps the
+nonbreaking spaces (U+00A0). It requires a recognized book and a
+complete match with ordinary spaces. The returned span keeps the
 original text and offsets. For example, in `§§ 40, 47 Abs. 1 und 3, 52 Abs. 2 GKG`
 with nonbreaking spaces, recovery returns sections 40, 47 and 52. After a
 qualifier, a later number must have its own `Abs.` or `Absatz` to count as a
 section. This can leave genuine sections out of the result.
+
+Recovery also accepts registered single-word titles ending in `gesetz`,
+`gesetzbuch` or `ordnung` at the end of the text, before punctuation or
+before a plausible registered abbreviation. For example, in
+`§ 1 Sozialgerichtsgesetz (SGG)` with a nonbreaking space after `1`,
+the span ends at `Sozialgerichtsgesetz` and the book is `sozialgerichtsgesetz`.
 
 When the group after a §§ citation names a different book, the regex
 engine assigns its leading bare numbers to that book. In

@@ -25,6 +25,8 @@
   when a custom extractor delegates to the regex engine. Recovered sections
   sharing one span receive distinct IDs.
   Recovery uses the bundled book codes and requires no extra dependencies.
+- Recovery also recognizes registered single-word law titles, including
+  those naming the second book in a §§ list.
 
 ### Fixed XML export for citations with identical spans
 

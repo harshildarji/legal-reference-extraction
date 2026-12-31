@@ -110,6 +110,39 @@ class TestBookContinuation:
     def test_skip_ambiguous_or_unrecognized_continuations(self, tail):
         assert _spans(f"§§ 46 Abs. 1 OWiG, {tail}") == {"§§ 46 Abs. 1 OWiG"}
 
+    def test_nbsp_full_title_preserves_existing_citations_and_relation(self):
+        text = "§§ 66 Abs. 1 ArbGG, 519,\xa0520 Zivilprozessordnung (ZPO) i.V.m. § 64 ArbGG"
+        extractor = CitationExtractor()
+        original = extractor.extract(text.replace("\xa0", " "))
+        result = extractor.extract(text)
+        first, bare, last, linked = result.citations
+        assert [first, linked] == original.citations
+        assert original.relations == [CitationRelation(first.id, linked.id, "ivm", Span(55, 61, "i.V.m."))]
+        assert result.relations == original.relations
+        assert [(c.span.text, c.book, c.number) for c in (bare, last)] == [
+            ("519", "zivilprozessordnung", "519"),
+            ("520 Zivilprozessordnung", "zivilprozessordnung", "520"),
+        ]
+
+    def test_full_title_requires_nbsp_in_the_same_list(self):
+        text = "Nach\xa0§§ 66 Abs. 1 ArbGG, 519, 520 Zivilprozessordnung (ZPO)"
+        assert _spans(text) == {"§§ 66 Abs. 1 ArbGG"}
+
+    def test_nbsp_titles_follow_existing_recoveries(self, law_extractor):
+        text = (
+            "§ 1\xa0Handelsgesetzbuch. §§ 66 Abs. 1 ArbGG, 520\xa0Zivilprozessordnung. "
+            "§ 433\xa0BGB. §§ 91 Abs. 1 ZPO, 45 GKG."
+        )
+        markers = law_extractor.extract(text)[1]
+        assert [m.text for m in markers] == [
+            "§§ 66 Abs. 1 ArbGG",
+            "§§ 91 Abs. 1 ZPO",
+            "§ 433\xa0BGB",
+            "45 GKG",
+            "§ 1\xa0Handelsgesetzbuch",
+            "520\xa0Zivilprozessordnung",
+        ]
+
     def test_nbsp_recovers_qualified_section_without_redirecting_relation(self):
         text = "§§\xa0167 VwGO, 708 Nr.\xa011, 711 ZPO i.V.m. § 64 ArbGG"
         result = CitationExtractor().extract(text)

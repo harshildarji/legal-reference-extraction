@@ -52,6 +52,7 @@ _NBSP_CITATION = re.compile(
     rf"(?:(?:, | und ){_NBSP_SECTION}| (?:{_NBSP_QUALIFIER}))*) "
     r"(?P<book>[A-ZÄÖÜ][a-zA-ZäöüÄÖÜß]+(?: [A-ZÄÖÜ]+)?)" + _BOOK_END
 )
+_TITLE_LABEL = re.compile(r" +(?:\((\w+)\)|\[(\w+)\]|[-\u2013] *(\w+) *[-\u2013])")
 _NBSP_ITEM = re.compile(rf"(?:^|, | und )({_NBSP_SECTION})")
 _SECTION_SEPARATOR = r"(?:, | und |\x3b )"
 _BOOK_CONTINUATION = re.compile(
@@ -337,12 +338,19 @@ class DivideAndConquerLawRefExtractorMixin:
         """
         section_sign = "§"
         sect_space = r"\s"
-        # Restrict recovery to abbreviated book codes for sections, excluding article-only books.
+        # Exclude article-only books from section recovery.
         self._nbsp_codes = {
             spelling
             for code in self._law_book_codes
             if sum(c.isupper() for c in code.partition(" ")[0]) >= 2 and self.get_unit_hint(code) != "article"
             for spelling in (code, code.upper())
+        }
+
+        self._nbsp_titles = {
+            code
+            for code in self._law_book_codes
+            if re.fullmatch(r"[A-ZÄÖÜ][a-zäöüß]+(?:gesetz|gesetzbuch|ordnung)", code)
+            and self.get_unit_hint(code) != "article"
         }
 
         bp = self._book_ref_regex
@@ -466,14 +474,19 @@ class DivideAndConquerLawRefExtractorMixin:
         """
 
         markers = self._extract_primary_markers(content, is_html)
+        # Keep existing marker positions stable for adapters that assign IDs in list order.
+        titles: list[RefMarker] = []
         if not is_html and "\xa0" in content and "§" in content:
-            recovered = self._nbsp_markers(content, [(m.start, m.end) for m in markers])
+            recovered = self._nbsp_markers(content, [(m.start, m.end) for m in markers], titles)
             _record_recovery(m.uuid for m in recovered)
             markers.extend(recovered)
         if not is_html and markers and "§§" in content:
-            continuations = self._book_continuations(content, markers)
+            continuations = self._book_continuations(content, markers, titles)
             _record_recovery(m.uuid for m in continuations)
             markers.extend(continuations)
+        if titles:
+            _record_recovery(m.uuid for m in titles)
+            markers.extend(titles)
         return markers
 
     def _parse_continuation_section(self, item: str, book: str) -> RefMarker | None:
@@ -491,8 +504,28 @@ class DivideAndConquerLawRefExtractorMixin:
         parsed = self._extract_primary_markers(group)
         return len(parsed) == 1 and parsed[0].text == group and parsed[0].references[: len(expected)] == expected
 
-    def _book_continuations(self, text: str, markers: list[RefMarker]) -> list[RefMarker]:
-        """Recover sections of the following book without promoting subunits to sections."""
+    def _is_nbsp_title(self, match: re.Match) -> bool:
+        """Require a registered title ending at punctuation, end of text or a plausible abbreviation."""
+        book = match["book"]
+        if book not in self._nbsp_titles:
+            return False
+        end = match.end()
+        if end == len(match.string) or match.string[end] in ".,:!?)\x3b]":
+            return True
+
+        label = _TITLE_LABEL.match(match.string, end)
+        if not label:
+            return False
+        code = label[label.lastindex]
+        if code not in self._nbsp_codes:
+            return False
+        # The registry has no alias mapping. Require the same initial and letters in order.
+        code = code.casefold()
+        letters = iter(book.casefold())
+        return next(letters) == code[0] and all(c in letters for c in code[1:])
+
+    def _book_continuations(self, text: str, markers: list[RefMarker], titles: list[RefMarker]) -> list[RefMarker]:
+        """Recover sections of the following book, deferring full titles and skipping ambiguous subunits."""
         if self.law_book_context is not None or not self.use_precise_book_regex:
             return []
         normalized = text.replace("\xa0", " ")
@@ -502,7 +535,7 @@ class DivideAndConquerLawRefExtractorMixin:
         unclaimed = None
         for first in markers:
             tail = _BOOK_CONTINUATION.match(normalized, first.end)
-            if not tail or tail["book"] not in self._nbsp_codes:
+            if not tail:
                 continue
             # The single-section pass can start at the second section sign.
             start = first.start if first.text.startswith("§§") else first.start - 1
@@ -514,6 +547,9 @@ class DivideAndConquerLawRefExtractorMixin:
             if not first.references or any(ref.book != head["book"].lower() for ref in first.references):
                 continue
             book = tail["book"]
+            is_title = book not in self._nbsp_codes
+            if is_title and ("\xa0" not in text[start : tail.end()] or not self._is_nbsp_title(tail)):
+                continue
             if book.lower() == head["book"].lower():
                 continue
 
@@ -533,13 +569,13 @@ class DivideAndConquerLawRefExtractorMixin:
                         marker = self._parse_continuation_section(number, book)
                         if marker and self._matches_section_prefix(normalized[start:right], prefix + marker.references):
                             marker.start, marker.end, marker.text = left, end, text[left:end]
-                            qualified_sections.append(marker)
+                            (titles if is_title else qualified_sections).append(marker)
                 if free and not qualified:
                     marker = RefMarker(text=number, start=left, end=end)
                     marker.set_uuid()
                     marker.set_references([Ref.init_law(book, number)])
                     prefix.extend(marker.references)
-                    bare.append(marker)
+                    (titles if is_title else bare).append(marker)
                 left = tail.start("body") + separator.end()
 
             last = normalized[left : tail.end("body")]
@@ -549,11 +585,11 @@ class DivideAndConquerLawRefExtractorMixin:
             if marker is None or text[left:right] != unclaimed[left:right]:
                 continue
             marker.start, marker.end, marker.text = left, right, text[left:right]
-            recovered.append(marker)
+            (titles if is_title else recovered).append(marker)
         return recovered + bare + qualified_sections
 
-    def _nbsp_markers(self, text: str, occupied: list[tuple[int, int]]) -> list[RefMarker]:
-        """Retry unclaimed sections with ordinary spaces, keeping the original offsets."""
+    def _nbsp_markers(self, text: str, occupied: list[tuple[int, int]], titles: list[RefMarker]) -> list[RefMarker]:
+        """Retry unclaimed sections with ordinary spaces, keeping offsets and deferring full titles."""
         if self.law_book_context is not None or not self.use_precise_book_regex:
             return []
         unclaimed = _apply_mask_intervals(text, occupied)
@@ -568,7 +604,8 @@ class DivideAndConquerLawRefExtractorMixin:
             if "\xa0" not in original or original != unclaimed[start:end]:
                 continue
             book = match["book"]
-            if book not in self._nbsp_codes:
+            is_title = book not in self._nbsp_codes
+            if is_title and not self._is_nbsp_title(match):
                 continue
             sections = _explicit_sections(match["body"])
             if len(sections) > 1 and match["sign"] == "§":
@@ -583,7 +620,7 @@ class DivideAndConquerLawRefExtractorMixin:
                 continue
             marker.start, marker.end, marker.text = start, end, original
             marker.set_references(refs)
-            recovered.append(marker)
+            (titles if is_title else recovered).append(marker)
         return recovered
 
     def _extract_primary_markers(self, content: str, is_html: bool = False) -> list[RefMarker]:
