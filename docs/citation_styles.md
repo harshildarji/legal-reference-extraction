@@ -68,6 +68,13 @@ book. In `§§ 123 Abs. 3 VwGO, 920 Abs. 2, 294 Abs. 1 ZPO` it recovers
 complete match for the second group. After the first qualifier, each
 later section must have its own `Abs.` or `Absatz`, even after `und`.
 
+A list can continue after repeated qualifiers or compact forms such as
+`Abs.2` when the first group parses consistently. It can also span more
+than two book codes. In `§§ 57 Abs. 2 VwGO, 222 Abs. 1 ZPO, 188 Abs. 2 BGB`
+the engine recovers both the ZPO and BGB sections. Each further group
+must parse in full and name a different registered code from the previous
+group. An ambiguous group stops the search.
+
 In `§§ 167 VwGO, 708 Nr. 11, 711 ZPO` with a nonbreaking space after
 `Nr.`, the engine recovers `708 Nr. 11` under ZPO and leaves `711`
 unassigned. This fallback requires the first qualified section to parse

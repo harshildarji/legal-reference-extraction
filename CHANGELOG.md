@@ -21,6 +21,8 @@
   assigns independently qualified sections to the following book.
   For example, `§§ 123 Abs. 3 VwGO, 920 Abs. 2, 294 Abs. 1 ZPO` now
   includes `920 Abs. 2` under ZPO.
+- Grouped §§ citations can now continue after repeated qualifiers or
+  compact forms such as `Abs.2` and across successive registered book codes.
 
 ### Fixed nonbreaking spaces in law citations
 

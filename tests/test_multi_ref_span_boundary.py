@@ -83,6 +83,63 @@ class TestBookContinuation:
         assert [(m.text, r.book, r.section) for m in added for r in m.references] == middle
         assert all(text[m.start : m.end] == m.text for m in added)
 
+    @pytest.mark.parametrize(
+        "head, tail, book, number",
+        [
+            ("§§ 47 Abs. 6 und Abs. 1 Nr. 2 VwGO", "18 AGVwGO", "agvwgo", "18"),
+            ("§§ 8 Abs.2 ArbGG", "511 Abs. 1 ZPO", "zpo", "511"),
+            ("§§ 34 Abs. 2, 69 a Abs. 3 Nr. 4 StVZO", "24 StVG", "stvg", "24"),
+        ],
+    )
+    def test_follow_complex_section_group(self, law_extractor, head, tail, book, number):
+        first, added = law_extractor.extract(f"{head}, {tail}")[1]
+        assert first.text == head
+        assert added.text == tail
+        assert [(r.book, r.section) for r in added.references] == [(book, number)]
+
+    @pytest.mark.parametrize("body", ["12.01.2020", "12 und die Klage nach", "12 Abs."])
+    def test_skip_continuation_after_invalid_head(self, body):
+        assert "5 ZPO" not in _spans(f"§§ {body} BGB, 5 ZPO")
+
+    def test_later_group_preserves_ids_and_relation(self):
+        text = "§§ 57 Abs. 2 VwGO, 222 Abs. 1 ZPO, 187 Abs. 1, 188 Abs.\xa02 BGB i.V.m. § 4 BGB"
+        result = CitationExtractor().extract(text)
+        first, second, left, right, linked = result.citations
+        assert [(c.span, c.book, c.number) for c in (left, right)] == [
+            (Span(35, 45, "187 Abs. 1"), "bgb", "187"),
+            (Span(47, 61, "188 Abs.\xa02 BGB"), "bgb", "188"),
+        ]
+        assert first.id == make_citation_id(Span(0, 17, "§§ 57 Abs. 2 VwGO"), "regex")
+        assert second.id == make_citation_id(Span(19, 33, "222 Abs. 1 ZPO"), "regex")
+        assert linked.id == make_citation_id(Span(69, 76, "§ 4 BGB"), "regex")
+        assert result.relations == [CitationRelation(first.id, linked.id, "ivm", Span(62, 68, "i.V.m."))]
+
+    def test_successive_books_follow_existing_markers(self, law_extractor):
+        text = (
+            "§§ 152 Abs. 1 VwGO, 68 Abs. 1 Satz 5, 66 Abs. 3 Satz 3 GKG, "
+            "222 Abs. 1 ZPO, 188 Abs. 2 BGB. § 1\xa0Handelsgesetzbuch."
+        )
+        markers = law_extractor.extract(text)[1]
+        assert [m.text for m in markers] == [
+            "§§ 152 Abs. 1 VwGO",
+            "66 Abs. 3 Satz 3 GKG",
+            "§ 1\xa0Handelsgesetzbuch",
+            "68 Abs. 1 Satz 5",
+            "222 Abs. 1 ZPO",
+            "188 Abs. 2 BGB",
+        ]
+
+    @pytest.mark.parametrize(
+        "group", ["188 Abs. 2 und 4 BGB", "188 Abs. 2, 4 Satz 1 BGB", "188 Ziff. 1 BGB", "188 ZPO", "188 FantasieG"]
+    )
+    def test_stop_at_first_unconfirmed_book_group(self, group):
+        text = f"§§ 57 Abs. 2 VwGO, 222 Abs. 1 ZPO, {group}, 3 ArbGG"
+        assert _spans(text) == {"§§ 57 Abs. 2 VwGO", "222 Abs. 1 ZPO"}
+
+    def test_partial_second_group_cannot_start_another_group(self):
+        text = "§§ 57 Abs. 2 VwGO, 222 Abs. 1, 2, 3 Abs. 1 ZPO, 188 BGB"
+        assert _spans(text) == {"§§ 57 Abs. 2 VwGO", "3 Abs. 1 ZPO"}
+
     def test_qualified_sections_preserve_ids_and_relation(self):
         text = "§§ 123 Abs. 3 VwGO, 920 Abs.\xa02, 294 Abs. 1 und 311 Abs. 2 ZPO i.V.m. § 4 BGB"
         result = CitationExtractor().extract(text)

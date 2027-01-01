@@ -60,6 +60,10 @@ _BOOK_CONTINUATION = re.compile(
     rf"(?:{_SECTION_SEPARATOR}{_NBSP_SECTION}| (?:{_NBSP_QUALIFIER}))*) "
     r"(?P<book>[A-ZÄÖÜ][a-zA-ZäöüÄÖÜß]{2,}(?: [A-ZÄÖÜ]+)?)" + _BOOK_END
 )
+_HEAD_SECTION = r"[1-9][0-9]*(?: ?[a-z]\b)?"
+_CONTINUATION_HEAD = re.compile(
+    rf"{_HEAD_SECTION}(?:(?:, ?| und ){_HEAD_SECTION}|(?:, ?| und | )(?:{_NBSP_QUALIFIER})(?: [a-z]\b)?)*"
+)
 
 
 # Restrict section corrections to single-book lists without qualifiers or ranges.
@@ -535,8 +539,55 @@ class DivideAndConquerLawRefExtractorMixin:
         letters = iter(book.casefold())
         return next(letters) == code[0] and all(c in letters for c in code[1:])
 
+    def _extended_head_book(self, text: str, start: int, first: RefMarker) -> str | None:
+        """Accept a complex §§ head only if its syntax and ordinary-space parse agree with the first marker."""
+        if not first.references or not text.startswith("§§ ", start):
+            return None
+        if start and (text[start - 1].isalnum() or text[start - 1] in "_§"):
+            return None
+        book = first.references[0].book
+        if not book or any(ref.book != book for ref in first.references):
+            return None
+        name_start = first.end - len(book)
+        code = text[name_start : first.end]
+        if code not in self._nbsp_codes or code.lower() != book or text[name_start - 1] != " ":
+            return None
+        # Allow compact qualifiers such as Abs.2 without treating dates as section lists.
+        body = re.sub(r"(?<=[a-zA-Z])\.(?=\d)", ". ", text[start + 3 : name_start - 1])
+        if not _CONTINUATION_HEAD.fullmatch(body):
+            return None
+        head = text[start : first.end]
+        parsed = self._extract_primary_markers(head)
+        if len(parsed) != 1 or parsed[0].start > 1 or parsed[0].end != len(head):
+            return None
+        refs = parsed[0].references
+        if refs[: len(first.references)] != first.references or any(ref.book != book for ref in refs):
+            return None
+        return book
+
+    def _continuation_group(self, tail: re.Match, text: str, unclaimed: str) -> list[RefMarker]:
+        """Recover an entire unclaimed group or stop before an ambiguous or incomplete list."""
+        base = left = tail.start("body")
+        if text[base : tail.end()] != unclaimed[base : tail.end()]:
+            return []
+        separators = list(re.finditer(_SECTION_SEPARATOR, tail["body"]))
+        if separators and not self._matches_continuation_list(tail):
+            return []
+        group = []
+        for separator in [*separators, None]:
+            stop = base + separator.start() if separator else tail.end("body")
+            marker = self._parse_continuation_section(tail.string[left:stop], tail["book"])
+            if not marker:
+                return []
+            end = stop if separator else tail.end()
+            marker.start, marker.end, marker.text = left, end, text[left:end]
+            group.append(marker)
+            if separator:
+                left = base + separator.end()
+        return group
+
     def _book_continuations(self, text: str, markers: list[RefMarker], deferred: list[RefMarker]) -> list[RefMarker]:
-        """Recover sections of the following book, deferring titles and newly confirmed list members."""
+        """Recover adjacent book groups, deferring new sections to preserve existing marker order."""
         if self.law_book_context is not None or not self.use_precise_book_regex:
             return []
         normalized = text.replace("\xa0", " ")
@@ -544,6 +595,7 @@ class DivideAndConquerLawRefExtractorMixin:
         bare = []
         qualified_sections = []
         additional = []
+        sequences = []
         unclaimed = None
         for first in markers:
             tail = _BOOK_CONTINUATION.match(normalized, first.end)
@@ -553,8 +605,12 @@ class DivideAndConquerLawRefExtractorMixin:
             start = first.start if first.text.startswith("§§") else first.start - 1
             if start < 0 or not normalized.startswith("§§", start):
                 continue
+            if unclaimed is None:
+                unclaimed = _apply_mask_intervals(text, [(m.start, m.end) for m in markers])
             head = _NBSP_CITATION.match(normalized, start)
             if not head or head.end() != first.end or head["book"] not in self._nbsp_codes:
+                if previous := self._extended_head_book(normalized, start, first):
+                    sequences.append((previous, tail))
                 continue
             if not first.references or any(ref.book != head["book"].lower() for ref in first.references):
                 continue
@@ -565,8 +621,6 @@ class DivideAndConquerLawRefExtractorMixin:
             if book.lower() == head["book"].lower():
                 continue
 
-            if unclaimed is None:
-                unclaimed = _apply_mask_intervals(text, [(m.start, m.end) for m in markers])
             left, right = tail.start("body"), tail.end()
             free = text[left:right] == unclaimed[left:right]
             prefix = first.references.copy()
@@ -603,16 +657,33 @@ class DivideAndConquerLawRefExtractorMixin:
             marker.start, marker.end, marker.text = left, right, text[left:right]
             (deferred if is_title else recovered).append(marker)
 
-            if not free or not pending or not self._matches_continuation_list(tail):
+            if not free:
+                continue
+            following = None if is_title else _BOOK_CONTINUATION.match(normalized, right)
+            if not pending and not following:
+                continue
+            if left != tail.start("body") and not self._matches_continuation_list(tail):
                 continue
             for start, end in pending:
                 marker = self._parse_continuation_section(normalized[start:end], book)
                 if marker:
                     marker.start, marker.end, marker.text = start, end, text[start:end]
                     additional.append(marker)
+                else:
+                    following = None
+            if following:
+                sequences.append((book.lower(), following))
 
         # Append new recoveries after full titles to preserve position-based IDs.
         deferred.extend(additional)
+        for previous, tail in sequences:
+            while tail and tail["book"] in self._nbsp_codes and tail["book"].lower() != previous:
+                group = self._continuation_group(tail, text, unclaimed)
+                if not group:
+                    break
+                deferred.extend(group)
+                previous = tail["book"].lower()
+                tail = _BOOK_CONTINUATION.match(normalized, tail.end())
         return recovered + bare + qualified_sections
 
     def _nbsp_markers(self, text: str, occupied: list[tuple[int, int]], titles: list[RefMarker]) -> list[RefMarker]:
