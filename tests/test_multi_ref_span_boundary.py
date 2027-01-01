@@ -235,6 +235,42 @@ class TestBookContinuation:
         assert added.id == make_citation_id(added.span, "regex")
         assert result.relations == [CitationRelation(first.id, last.id, "ivm", Span(33, 39, "i.V.m."))]
 
+    def test_nbsp_recovers_leading_section_when_the_full_parse_stops_at_the_first_book(self):
+        text = "§§\xa0167 Abs.\xa01 VwGO, 708 Nr.\xa010, 711 ZPO i.V.m. § 64 ArbGG"
+        result = CitationExtractor().extract(text)
+        first, added, last = result.citations
+        assert (added.span, added.book, added.number) == (Span(20, 30, "708 Nr.\xa010"), "zpo", "708")
+        assert first.id == make_citation_id(Span(1, 18, "§\xa0167 Abs.\xa01 VwGO"), "regex")
+        assert last.id == make_citation_id(Span(47, 57, "§ 64 ArbGG"), "regex")
+        assert result.relations == [CitationRelation(first.id, last.id, "ivm", Span(40, 46, "i.V.m."))]
+
+    @pytest.mark.parametrize("separator", [", ", "\x3b "])
+    def test_nbsp_leading_section_follows_existing_markers(self, law_extractor, separator):
+        text = f"§§ 46 Abs. 1 OWiG{separator}147 Abs.\xa01, 2 StPO. §§ 57 Abs. 2 VwGO, 222 Abs. 1 ZPO, 188 Abs. 2 BGB."
+        markers = law_extractor.extract(text)[1]
+        assert [m.text for m in markers] == [
+            "§§ 46 Abs. 1 OWiG",
+            "§§ 57 Abs. 2 VwGO",
+            "222 Abs. 1 ZPO",
+            "188 Abs. 2 BGB",
+            "147 Abs.\xa01",
+        ]
+        assert [(r.book, r.section) for r in markers[-1].references] == [("stpo", "147")]
+
+    @pytest.mark.parametrize(
+        "tail, expected",
+        [
+            ("147 Abs. 1, 2 StPO", set()),
+            ("147 Abs.\xa01 und 2 StPO", set()),
+            ("147 Abs.\xa01, 2 Ziff. 3 StPO", set()),
+            ("147 Abs.\xa01, 2, 3 Abs. 4 StPO", {"3 Abs. 4 StPO"}),
+            ("147 Abs.\xa01, 2\x3b 3 Abs. 4 StPO", {"3 Abs. 4 StPO"}),
+        ],
+    )
+    def test_no_leading_section_without_a_confirmed_nbsp_group(self, tail, expected):
+        head = "§§ 46 Abs. 1 OWiG"
+        assert _spans(f"{head}, {tail}") == {head} | expected
+
     def test_nbsp_keeps_leading_and_final_sections(self, law_extractor):
         text = "§§ 3 ZPO, 45, 47 Abs.\xa01, 48 Abs. 1 GKG"
         markers = sorted(law_extractor.extract(text)[1], key=lambda m: m.start)

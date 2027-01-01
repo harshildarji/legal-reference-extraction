@@ -508,6 +508,18 @@ class DivideAndConquerLawRefExtractorMixin:
         parsed = self._extract_primary_markers(group)
         return len(parsed) == 1 and parsed[0].text == group and parsed[0].references[: len(expected)] == expected
 
+    def _matches_leading_section(self, head: re.Match, tail: re.Match, first: RefMarker, marker: RefMarker) -> bool:
+        """Require both the single-section and list readings to confirm the same leading section."""
+        body, book = tail["body"], tail["book"]
+        # The subunit check only handles commas and "und" within one book.
+        if "\x3b" in body or _explicit_sections(body) != [marker.references[0].section]:
+            return False
+        return (
+            self._matches_section_prefix(head[0], first.references)
+            and self._matches_section_prefix(f"§§ {body} {book}", marker.references)
+            and self._parse_continuation_section(body, book) is not None
+        )
+
     def _matches_continuation_list(self, tail: re.Match) -> bool:
         """Require a complete parse of the following book's list, excluding possible subunits."""
         body = tail["body"]
@@ -596,6 +608,7 @@ class DivideAndConquerLawRefExtractorMixin:
         qualified_sections = []
         additional = []
         sequences = []
+        leading_sections = []
         unclaimed = None
         for first in markers:
             tail = _BOOK_CONTINUATION.match(normalized, first.end)
@@ -637,6 +650,15 @@ class DivideAndConquerLawRefExtractorMixin:
                     if marker and self._matches_section_prefix(normalized[start:right], prefix + marker.references):
                         marker.start, marker.end, marker.text = left, end, text[left:end]
                         (deferred if is_title else qualified_sections).append(marker)
+                    elif (
+                        marker
+                        and not is_title
+                        and left == tail.start("body")
+                        and separator[0] == ", "
+                        and self._matches_leading_section(head, tail, first, marker)
+                    ):
+                        marker.start, marker.end, marker.text = left, end, text[left:end]
+                        leading_sections.append(marker)
                     else:
                         pending.append((left, end))
                     qualified = True
@@ -684,6 +706,7 @@ class DivideAndConquerLawRefExtractorMixin:
                 deferred.extend(group)
                 previous = tail["book"].lower()
                 tail = _BOOK_CONTINUATION.match(normalized, tail.end())
+        deferred.extend(leading_sections)
         return recovered + bare + qualified_sections
 
     def _nbsp_markers(self, text: str, occupied: list[tuple[int, int]], titles: list[RefMarker]) -> list[RefMarker]:

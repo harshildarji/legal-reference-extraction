@@ -17,6 +17,8 @@
   citation IDs and relations.
 - It also recovers the first qualified section of the next book when
   nonbreaking spaces interrupt a list and the ordinary-space parse confirms it.
+  If that parse stops at the first book, separate single-section and list
+  readings of the next group can now confirm its leading section.
 - When the final section and the full group parse, the extractor also
   assigns independently qualified sections to the following book.
   For example, `§§ 123 Abs. 3 VwGO, 920 Abs. 2, 294 Abs. 1 ZPO` now

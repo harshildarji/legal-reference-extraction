@@ -77,9 +77,16 @@ group. An ambiguous group stops the search.
 
 In `§§ 167 VwGO, 708 Nr. 11, 711 ZPO` with a nonbreaking space after
 `Nr.`, the engine recovers `708 Nr. 11` under ZPO and leaves `711`
-unassigned. This fallback requires the first qualified section to parse
-on its own and the full citation with ordinary spaces to agree through
-that section. A following `und` can join subunits, so it blocks this retry.
+unassigned. The first qualified section must parse on its own. A following
+`und` can join subunits, so it blocks this retry.
+
+If the full citation with ordinary spaces stops at the first book, the
+engine can check the two groups separately. In
+`§§ 167 Abs. 1 VwGO, 708 Nr. 10, 711 ZPO` with a nonbreaking space after
+`Nr.`, both `§` and `§§` readings of the ZPO group confirm `708`. This
+retry requires a registered book code, a comma after the leading section
+and no other independently qualified section. A semicolon within that
+second group blocks the retry. The engine leaves `711` unresolved.
 
 The extractor adds recovered citations after resolving existing citations and
 relations. It skips occupied spans except when completing an existing
