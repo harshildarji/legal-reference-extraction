@@ -481,7 +481,7 @@ class DivideAndConquerLawRefExtractorMixin:
         # Keep existing marker positions stable for adapters that assign IDs in list order.
         deferred: list[RefMarker] = []
         if not is_html and "\xa0" in content and "§" in content:
-            recovered = self._nbsp_markers(content, [(m.start, m.end) for m in markers], deferred)
+            recovered = self._spaced_markers(content, markers, "\xa0", deferred)
             _record_recovery(m.uuid for m in recovered)
             markers.extend(recovered)
         if not is_html and markers and "§§" in content:
@@ -491,6 +491,10 @@ class DivideAndConquerLawRefExtractorMixin:
         if deferred:
             _record_recovery(m.uuid for m in deferred)
             markers.extend(deferred)
+        if not is_html and "\n" in content and "§" in content:
+            wrapped = self._spaced_markers(content, markers, "\n")
+            _record_recovery(m.uuid for m in wrapped)
+            markers.extend(wrapped)
         return markers
 
     def _parse_continuation_section(self, item: str, book: str) -> RefMarker | None:
@@ -709,22 +713,36 @@ class DivideAndConquerLawRefExtractorMixin:
         deferred.extend(leading_sections)
         return recovered + bare + qualified_sections
 
-    def _nbsp_markers(self, text: str, occupied: list[tuple[int, int]], titles: list[RefMarker]) -> list[RefMarker]:
-        """Retry unclaimed sections with ordinary spaces, keeping offsets and deferring full titles."""
+    def _spaced_markers(
+        self, text: str, existing: list[RefMarker], separator: str, titles: list[RefMarker] | None = None
+    ) -> list[RefMarker]:
+        """Retry unclaimed sections with ordinary spaces, keeping offsets and optionally deferring full titles."""
         if self.law_book_context is not None or not self.use_precise_book_regex:
             return []
-        unclaimed = _apply_mask_intervals(text, occupied)
-        if "\xa0" not in unclaimed:
+        unclaimed = _apply_mask_intervals(text, [(m.start, m.end) for m in existing])
+        if separator not in unclaimed:
             return []
 
         recovered = []
         # Match against the intact context so a mask cannot create a new boundary.
-        for match in _NBSP_CITATION.finditer(text.replace("\xa0", " ")):
+        normalized = text.replace("\xa0", " ")
+        if separator == "\n":
+            normalized = normalized.replace("\n", " ")
+        # Search for the literal sign first so the lookbehind only runs at possible starts.
+        for sign in re.finditer("§", normalized):
+            match = _NBSP_CITATION.match(normalized, sign.start())
+            if not match:
+                continue
             start, end = match.span()
             original = text[start:end]
-            if "\xa0" not in original or original != unclaimed[start:end]:
+            if separator not in original or original != unclaimed[start:end]:
                 continue
             book = match["book"]
+            # Keep book names intact and avoid short codes that can also introduce a court citation.
+            if separator == "\n" and (
+                original.count("\n") != 1 or "\n" in text[match.start("book") : end] or len(book) < 3
+            ):
+                continue
             is_title = book not in self._nbsp_codes
             if is_title and not self._is_nbsp_title(match):
                 continue
@@ -741,7 +759,7 @@ class DivideAndConquerLawRefExtractorMixin:
                 continue
             marker.start, marker.end, marker.text = start, end, original
             marker.set_references(refs)
-            (titles if is_title else recovered).append(marker)
+            (titles if is_title and titles is not None else recovered).append(marker)
         return recovered
 
     def _extract_primary_markers(self, content: str, is_html: bool = False) -> list[RefMarker]:

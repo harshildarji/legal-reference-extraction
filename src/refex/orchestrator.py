@@ -17,7 +17,7 @@ from refex.citations import (
     CitationRelation,
     ExtractionResult,
 )
-from refex.document import Document, make_document
+from refex.document import Document, make_document, map_span_to_raw
 from refex.engines.regex import RegexCaseExtractor, RegexLawExtractor, _assign_recovered_ids
 from refex.extractors.law import _apply_mask_intervals, _track_recovery
 from refex.protocols import Extractor
@@ -80,7 +80,9 @@ class CitationExtractor:
                 indices = []
                 for citation in group:
                     if (span, citation.id) in recovered:
-                        additions.append(citation)
+                        # A projected newline can hide a Markdown heading or an HTML block boundary.
+                        if "\n" not in span.text or map_span_to_raw(span, doc).text == span.text:
+                            additions.append(citation)
                         continue
                     if (span, citation.id, "section") in recovered:
                         indices.append(len(members))

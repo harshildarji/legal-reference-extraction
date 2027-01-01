@@ -17,9 +17,13 @@ from tests.conftest import RESOURCE_DIR, assert_refs
         ("§§\xa040, 47 Abs. 1 und 3, 52 Abs.\xa02 GKG", "gkg", ["40", "47", "52"]),
         ("§§ 124 Abs.\xa01, 124a Abs. 1 Sätze 1 und 2 VwGO", "vwgo", ["124", "124a"]),
         ("§§\xa097, 708 Nr.\xa011, 711 ZPO", "zpo", ["97", "708"]),
+        ("§ 433\nBGB", "bgb", ["433"]),
+        ("§ 167\nAbs. 2 VwGO", "vwgo", ["167"]),
+        ("§§ 827,\n828 BGB", "bgb", ["827", "828"]),
+        ("§§\xa097, 708\nNr. 11, 711 ZPO", "zpo", ["97", "708"]),
     ],
 )
-def test_nbsp_keeps_original_span_and_explicit_sections(law_extractor, text, book, sections):
+def test_spacing_keeps_original_span_and_explicit_sections(law_extractor, text, book, sections):
     content = f"Nach {text} gilt dies."
     original, markers = law_extractor.extract(content)
     assert original == content
@@ -52,10 +56,28 @@ def test_nbsp_recovers_registered_title_without_its_label(law_extractor, suffix)
         "§ 433\xa0f. BGB",
         "§\xa0433, 434\xa0BGB",
         "§§\xa080 Abs. 3 OWi, 344 Abs.\xa02 StPO",
+        "§ 433\n\nBGB",
+        "§ 3\nAbs. 1\nBGB",
+        "§ 3\nLG, Urteil vom 11.02.1999",
+        "§ 4\nGG",
+        "§ 433\nFantasieG",
+        "§§ 2,\n3 Abs. 1 und 2 BGB",
     ],
 )
-def test_nbsp_skips_unsupported_forms(law_extractor, text):
+def test_spacing_skips_unsupported_forms(law_extractor, text):
     assert law_extractor.extract_law_ref_markers(text) == []
+
+
+def test_wrapped_sections_follow_existing_recoveries(law_extractor):
+    text = "§ 74\nSozialgerichtsgesetz (SGG). § 434\xa0BGB und §§ 66 Abs. 1 ArbGG, 519, 520 ZPO."
+    markers = law_extractor.extract(text)[1]
+    assert [m.text for m in markers] == [
+        "§§ 66 Abs. 1 ArbGG",
+        "§ 434\xa0BGB",
+        "520 ZPO",
+        "519",
+        "§ 74\nSozialgerichtsgesetz",
+    ]
 
 
 def test_nbsp_respects_configured_books_and_extraction_modes(law_extractor):

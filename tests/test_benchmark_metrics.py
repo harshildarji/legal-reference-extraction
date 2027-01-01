@@ -31,13 +31,14 @@ def _cit(
     )
 
 
-def test_nbsp_between_sections_stays_outside_split_spans():
+def test_spacing_between_sections_stays_outside_split_spans():
     from benchmarks.run import _build_extract_fn
 
-    text = "Nach §§ 2,\xa03 BGB."
-    citations = _build_extract_fn("regex")(text)
-    assert [(c.number, c.span.text) for c in citations] == [("2", "§§ 2"), ("3", "3 BGB")]
-    assert all(text[c.span.start : c.span.end] == c.span.text for c in citations)
+    extract = _build_extract_fn("regex")
+    for text in ("Nach §§ 2,\xa03 BGB.", "Nach §§ 2,\n3 BGB."):
+        citations = extract(text)
+        assert [(c.number, c.span.text) for c in citations] == [("2", "§§ 2"), ("3", "3 BGB")]
+        assert all(text[c.span.start : c.span.end] == c.span.text for c in citations)
 
 
 def test_nbsp_benchmark_ensembles_protect_model_predictions(monkeypatch):

@@ -119,6 +119,7 @@ def _split_law_multi_ref_spans(marker: RefMarker, refs: list[Ref]) -> list[Span]
     # Build per-boundary spans
     spans: list[Span | None] = [None] * n
 
+    separators = " \xa0,\x3b" + ("\n" if text.startswith("§§") else "")
     for fi, (pos, ref_idx) in enumerate(boundaries):
         start = 0 if fi == 0 else pos
 
@@ -126,7 +127,7 @@ def _split_law_multi_ref_spans(marker: RefMarker, refs: list[Ref]) -> list[Span]
             end = len(text)
         else:
             end = boundaries[fi + 1][0]
-            while end > start and text[end - 1] in " \xa0,\x3b":
+            while end > start and text[end - 1] in separators:
                 end -= 1
 
         span = Span(

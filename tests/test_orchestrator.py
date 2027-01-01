@@ -188,6 +188,25 @@ class TestCitationExtractor:
         (relation,) = result.relations
         assert (relation.relation, relation.source_id, relation.target_id) == ("ivm", first.id, last.id)
 
+    def test_line_wrap_preserves_existing_ids_and_relation(self):
+        text = "§ 433 BGB (auch § 434\nBGB) i.V.m. § 437 BGB."
+        result = CitationExtractor().extract(text)
+        first, recovered, last = result.citations
+        assert recovered.span == Span(16, 25, "§ 434\nBGB")
+        assert first.id == make_citation_id(Span(0, 9, "§ 433 BGB"), "regex")
+        assert last.id == make_citation_id(Span(34, 43, "§ 437 BGB"), "regex")
+        assert result.relations == [CitationRelation(first.id, last.id, "ivm", Span(27, 33, "i.V.m."))]
+
+    def test_line_wrap_requires_contiguous_source_text(self):
+        extractor = CitationExtractor()
+        for fmt, raw in [("html", "<p>§ 433</p>BGB"), ("markdown", "§ 433\n# BGB")]:
+            doc = make_document(raw, fmt=fmt)
+            assert doc.text == "§ 433\nBGB"
+            assert extractor.extract(doc).citations == []
+        doc = make_document("**§ 433\nBGB**", fmt="markdown")
+        (citation,) = extractor.extract(doc).citations
+        assert map_span_to_raw(citation.span, doc).text == "§ 433\nBGB"
+
     def test_delegating_engines_preserve_ids_and_relations(self):
         class TypedDelegate(RegexLawExtractor):
             def extract(self, text):

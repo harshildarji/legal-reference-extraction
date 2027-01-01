@@ -95,8 +95,8 @@ for cit in result.citations:
 ```
 
 The default regex engine also retries missed section citations with
-nonbreaking spaces. See [citation styles](docs/citation_styles.md) for
-the limits on grouped sections and relation detection.
+nonbreaking spaces or a single line wrap. See [citation styles](docs/citation_styles.md)
+for the limits on grouped sections and relation detection.
 
 **Cross-references** — `i.V.m.` (in conjunction with) linking sections across law books:
 

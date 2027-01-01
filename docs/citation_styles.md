@@ -50,6 +50,12 @@ before a plausible registered abbreviation. For example, in
 `§ 1 Sozialgerichtsgesetz (SGG)` with a nonbreaking space after `1`,
 the span ends at `Sozialgerichtsgesetz` and the book is `sozialgerichtsgesetz`.
 
+The engine also retries an unclaimed § or §§ citation when one line feed
+replaces a space, for example between `167` and `Abs.` in `§ 167 Abs. 2 VwGO`.
+The same section checks apply. The book must stay on one line and have at
+least three characters. This retry skips blank lines, indentation and breaks
+created by removing markup. It keeps the line feed in the returned span.
+
 When the group after a §§ citation names a different book, the regex
 engine assigns its leading bare numbers to that book. In
 `§§ 66 Abs. 1 ArbGG, 519, 520 ZPO` it returns separate spans for `519`

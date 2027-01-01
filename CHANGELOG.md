@@ -26,6 +26,12 @@
 - Grouped §§ citations can now continue after repeated qualifiers or
   compact forms such as `Abs.2` and across successive registered book codes.
 
+### Fixed missing sections across line breaks
+
+- The regex extractor now retries missed section citations interrupted by
+  a single line feed. It preserves the original span and existing relations.
+  The benchmark adapter keeps the line break outside split section spans.
+
 ### Fixed nonbreaking spaces in law citations
 
 - The regex extractor now retries missed § and §§ citations containing U+00A0.
